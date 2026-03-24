@@ -1,0 +1,102 @@
+// 智能测试管理 - 平台知识库、测试用例、问题 SOP、智能排查、自动化回归
+
+generator client {
+    provider = "prisma-client-js"
+    output   = "../generated/prisma"
+}
+
+datasource db {
+    provider = "sqlite"
+    url      = "file:./dev.db"
+}
+
+model Rule {
+    id          String   @id @default(cuid())
+    code        String   // 规则编号
+    title       String   // 规则标题
+    platform    String   // 淘宝/京东/拼多多/抖音/快手/微信小店
+    ruleType    String   // 业务规则/技术规则/合规规则
+    content     String   // 规则内容 Markdown
+    scenarios   String?  // 适用场景
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+}
+
+model ProblemScenario {
+    id          String   @id @default(cuid())
+    code        String
+    title       String
+    platform    String   @default("多平台")  // 影响平台
+    module      String   @default("其他")    // 功能模块
+    sopContent  String   // Markdown
+    commands    String?
+    links       String?
+    inAgent     Boolean  @default(true)      // 默认纳入 Agent
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+}
+
+model TestCase {
+    id              String   @id @default(cuid())
+    caseId          String   @unique  // 用例 ID [模块]-[功能]-[序号]
+    module          String   // 所属模块
+    title           String   // 测试标题
+    priority        String   // P0/P1/P2/P3
+    caseType        String   // 功能/异常/边界/性能等
+    precondition    String?
+    steps           String?  // JSON string
+    testData        String?
+    expectedResult  String?
+    platformNote    String?
+    source          String   @default("Cursor /test-case")
+    createdAt       DateTime @default(now())
+    updatedAt       DateTime @updatedAt
+    
+    // 关联测试结果
+    results         TestResult[]
+}
+
+// 自动化回归测试执行记录
+model TestRun {
+    id          String   @id @default(cuid())
+    runId       String   @unique  // 运行 ID (时间戳)
+    platform    String?  // 平台：douyin/jd/jd-micro/wechat/kuaishou/pinduoduo
+    taskName    String?  // 任务名称：批量改标题、批量改价等
+    environment String   @default("test")
+    testType    String   @default("ui")  // ui/api/all
+    triggerType String   @default("manual")  // manual/cron/webhook
+    status      String   @default("running")  // running/success/failure
+    startTime   DateTime
+    endTime     DateTime?
+    durationMs  Int?
+    totalCases  Int      @default(0)
+    passedCases Int      @default(0)
+    failedCases Int      @default(0)
+    passRate    Float    @default(0)
+    summary     String?  // JSON string
+    createdAt   DateTime @default(now())
+    
+    // 关联测试结果
+    results     TestResult[]
+}
+
+// 测试结果详情
+model TestResult {
+    id          String   @id @default(cuid())
+    runId       String   // 关联 TestRun
+    caseId      String   // 关联 TestCase
+    caseName    String
+    module      String
+    status      String   // passed/failed/skipped
+    durationMs  Int?
+    errorMessage String?
+    screenshotPath String?
+    createdAt   DateTime @default(now())
+    
+    // 关联
+    testRun     TestRun  @relation(fields: [runId], references: [runId], onDelete: Cascade)
+    testCase    TestCase @relation(fields: [caseId], references: [caseId], onDelete: Cascade)
+    
+    @@index([runId])
+    @@index([caseId])
+}

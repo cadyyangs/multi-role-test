@@ -1,0 +1,40 @@
+{
+  "name": "quality-hub",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "scripts": {
+    "predev": "node -e \"const v=process.versions.node.split('.').map(Number);if(v[0]<18||(v[0]==18&&v[1]<17)){console.error('\\n需要 Node.js 18.17+，当前为 '+process.versions.node+'。请先执行:\\n  nvm use 18  或  source ~/.nvm/nvm.sh && nvm use 18\\n');process.exit(1);}\"",
+    "dev": "next dev --hostname 0.0.0.0",
+    "dev:ok": "bash scripts/run-dev.sh",
+    "build": "prisma generate && next build",
+    "start": "next start -H 0.0.0.0",
+    "lint": "next lint",
+    "confluence": "node scripts/confluence.js",
+    "confluence:prompt": "node scripts/confluence.js -i",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "chart.js": "^4.5.1",
+    "next": "14.2.18",
+    "node-fetch": "^3.3.2",
+    "react": "^18.3.1",
+    "react-chartjs-2": "^5.3.1",
+    "react-dom": "^18.3.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.47",
+    "prisma": "^5.22.0",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3"
+  }
+}
