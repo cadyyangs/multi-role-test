@@ -18,6 +18,9 @@ export interface SkillEntry {
   type: 'file' | 'directory';
 }
 
+/** 不再纳入 quality-hub「我的 skill」：原 ~/.openclaw/workspace/gd-dy-ui-test */
+const EXCLUDED_WORKSPACE_SKILL_NAMES = new Set(['gd-dy-ui-test']);
+
 /**
  * 从 SKILL.md 内容解析 frontmatter
  */
@@ -49,6 +52,16 @@ function scanDirectory(dir: string, project: string): SkillEntry[] {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     
     for (const entry of entries) {
+      if (project === 'workspace') {
+        const base =
+          entry.isDirectory() || !entry.name.endsWith('.skill')
+            ? entry.name
+            : entry.name.replace(/\.skill$/i, '');
+        if (EXCLUDED_WORKSPACE_SKILL_NAMES.has(base)) {
+          continue;
+        }
+      }
+
       const fullPath = path.join(dir, entry.name);
       
       // 扫描 .skill 文件
@@ -129,6 +142,14 @@ export async function listSkillsGrouped(): Promise<{
   ];
   
   return { workspace, cursor };
+}
+
+/**
+ * 与「我的 skill」页一致：工作区 + Cursor skills 目录下的条目总数
+ */
+export async function countSkills(): Promise<number> {
+  const { workspace, cursor } = await listSkillsGrouped();
+  return workspace.length + cursor.length;
 }
 
 /**

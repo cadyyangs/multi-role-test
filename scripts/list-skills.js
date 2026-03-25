@@ -44,6 +44,10 @@ function scanDirectory(dir, project) {
   const files = entries.trim().split('\n').filter(f => f);
   
   for (const file of files) {
+    // 与 lib/skills 一致：不再列出 ~/.openclaw/workspace/gd-dy-ui-test
+    if (/[/\\]gd-dy-ui-test[/\\]/.test(file) || /[/\\]gd-dy-ui-test\.skill$/.test(file)) {
+      continue;
+    }
     if (file.endsWith('.skill')) {
       // .skill 文件
       const skillName = path.basename(file, '.skill');

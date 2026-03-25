@@ -1,7 +1,7 @@
 # 我的 Skill 列表
 
 **扫描时间**: 2026-03-24 18:00  
-**总计**: 71 个 skill
+**总计**: 70 个 skill
 
 ---
 
@@ -9,14 +9,14 @@
 
 | 项目 | Skill 数量 |
 |------|-----------|
-| workspace | 10 |
+| workspace | 9 |
 | openclaw | 53 |
 | cursor | 8 |
-| **总计** | **71** |
+| **总计** | **70** |
 
 ---
 
-## 💼 Workspace Skills (10 个)
+## 💼 Workspace Skills (9 个)
 
 | Skill 名称 | 简介 | 文件地址 |
 |-----------|------|---------|
@@ -24,7 +24,6 @@
 | multi-role-test | 多角色协作的网站功能测试系统。主协调技能，负责任务分发和流程管理。 | `~/.openclaw/workspace/multi-role-test/SKILL.md` |
 | role-defect-analyst | 缺陷分析师。整理 bug 报告，评估严重程度，提供修复建议。 | `~/.openclaw/workspace/role-defect-analyst/SKILL.md` |
 | role-report-specialist | 测试报告专员。生成测试总结报告，发送飞书通知。 | `~/.openclaw/workspace/role-report-specialist/SKILL.md` |
-| gd-dy-ui-test | UI testing for 稿定电商抖音平台 (gdsp.huanleguang.com). | `~/.openclaw/workspace/gd-dy-ui-test/SKILL.md` |
 | xiaohongshu-workplace-jokes | 暂无描述 | `~/.openclaw/workspace/skills/xiaohongshu-workplace-jokes/SKILL.md` |
 | notion | Notion API for creating and managing pages, databases, and blocks. | `~/.openclaw/workspace/skills/notion/SKILL.md` |
 | douyin-item | 抖店商品管理 API - 商品列表、详情、上下架、编辑、批量操作 | `~/.openclaw/workspace/skills/douyin-item/SKILL.md` |

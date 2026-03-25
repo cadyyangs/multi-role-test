@@ -1,108 +1,336 @@
 import Link from 'next/link';
 import { prisma } from '@/lib/db';
-import { countCursorAgents } from '@/lib/cursor-agents';
+import { countSkills } from '@/lib/skills';
 
 export const dynamic = 'force-dynamic';
 
-const modules = [
+type ModuleIconKey =
+    | 'rules'
+    | 'case'
+    | 'sop'
+    | 'agent'
+    | 'auto'
+    | 'trend'
+    | 'defect'
+    | 'troubleshoot'
+    | 'tools';
+
+const modules: {
+    title: string;
+    desc: string;
+    href: string;
+    icon: ModuleIconKey;
+    accent: {
+        iconWrap: string;
+        glow: string;
+    };
+}[] = [
     {
-        title: '测试资产',
-        desc: '测试用例、问题SOP、平台规则等资产',
-        href: 'https://doc.huanleguang.com/pages/viewpage.action?pageId=113776761',
-        icon: 'asset',
-        external: true,
+        title: '知识库',
+        desc: '淘宝、天猫、抖音、京东、微信小店、拼多多、快手',
+        href: '/rules',
+        icon: 'rules',
+        accent: { iconWrap: 'bg-indigo-100 text-indigo-600', glow: 'group-hover:shadow-indigo-500/25' },
     },
-    { title: '平台知识库', desc: '淘宝、天猫、抖音、京东、微信小店、拼多多、快手', href: '/rules', icon: 'rules' },
-    { title: '智能生成测试用例', desc: '接入 Cursor /test-case，导入入库，模块筛选', href: '/test-cases', icon: 'case' },
-    { title: '问题SOP', desc: '用户支持反馈问题收集录入', href: '/problem-scenarios', icon: 'sop' },
-    { title: '我的agent', desc: '本机 Cursor Subagent（~/.cursor/agents）', href: '/my-agents', icon: 'agent' },
-    { title: '智能排查', desc: '基于问题SOP的 AI 匹配排查', href: '/service-agent', icon: 'agent' },
-    { title: '缺陷分析', desc: '线上bug分析、质量大盘', href: '/defect-analysis', icon: 'defect' },
-    { title: '自动化回归', desc: '核心功能自动化回归', href: '/automation-regression', icon: 'auto' },
-    { title: '排查工具', desc: 'schema 查询、CSV 导入定位等快捷工具', href: '/troubleshoot-tools', icon: 'tools' },
+    {
+        title: 'AI 用例',
+        desc: '接入 Cursor /test-case，智能生成测试用例',
+        href: '/test-cases',
+        icon: 'case',
+        accent: { iconWrap: 'bg-violet-100 text-violet-600', glow: 'group-hover:shadow-violet-500/25' },
+    },
+    {
+        title: '问题 SOP',
+        desc: '用户支持反馈问题收集录入',
+        href: '/problem-scenarios',
+        icon: 'sop',
+        accent: { iconWrap: 'bg-amber-100 text-amber-700', glow: 'group-hover:shadow-amber-500/20' },
+    },
+    {
+        title: '我的 skill',
+        desc: '本机 Cursor Subagent（~/.cursor/agents）',
+        href: '/my-agents',
+        icon: 'agent',
+        accent: { iconWrap: 'bg-cyan-100 text-cyan-700', glow: 'group-hover:shadow-cyan-500/25' },
+    },
+    {
+        title: 'AI-test',
+        desc: '核心功能自动化回归测试',
+        href: '/test-runs',
+        icon: 'auto',
+        accent: { iconWrap: 'bg-emerald-100 text-emerald-700', glow: 'group-hover:shadow-emerald-500/25' },
+    },
+    {
+        title: '趋势分析',
+        desc: '测试质量趋势图表',
+        href: '/test-trends',
+        icon: 'trend',
+        accent: { iconWrap: 'bg-sky-100 text-sky-700', glow: 'group-hover:shadow-sky-500/25' },
+    },
+    {
+        title: '缺陷分析',
+        desc: '线上 bug 分析、质量大盘',
+        href: '/defect-analysis',
+        icon: 'defect',
+        accent: { iconWrap: 'bg-rose-100 text-rose-700', glow: 'group-hover:shadow-rose-500/20' },
+    },
+    {
+        title: '智能排查',
+        desc: '基于问题 SOP 的 AI 匹配排查',
+        href: '/service-agent',
+        icon: 'troubleshoot',
+        accent: { iconWrap: 'bg-orange-100 text-orange-700', glow: 'group-hover:shadow-orange-500/20' },
+    },
+    {
+        title: '排查工具',
+        desc: 'schema 查询、CSV 导入定位等快捷工具',
+        href: '/troubleshoot-tools',
+        icon: 'tools',
+        accent: { iconWrap: 'bg-slate-200 text-slate-700', glow: 'group-hover:shadow-slate-400/30' },
+    },
 ];
+
+function ModuleGlyph({ name }: { name: ModuleIconKey }) {
+    const common = 'h-4 w-4';
+    switch (name) {
+        case 'rules':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
+                    />
+                </svg>
+            );
+        case 'case':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"
+                    />
+                </svg>
+            );
+        case 'sop':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"
+                    />
+                </svg>
+            );
+        case 'agent':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"
+                    />
+                </svg>
+            );
+        case 'auto':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"
+                    />
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                </svg>
+            );
+        case 'trend':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"
+                    />
+                </svg>
+            );
+        case 'defect':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+                    />
+                </svg>
+            );
+        case 'troubleshoot':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                    />
+                </svg>
+            );
+        case 'tools':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                    />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+            );
+        default:
+            return null;
+    }
+}
 
 export default async function DashboardPage() {
     let ruleCount = 0;
     let scenarioCount = 0;
     let caseCount = 0;
     let inAgentCount = 0;
-    let myAgentCount = 0;
+    let skillCount = 0;
+    let testRunTotal = 0;
+    /** 近 30 天测试运行次数（与趋势分析页默认统计窗口一致） */
+    let testRunsLast30Days = 0;
+
     try {
-        [ruleCount, scenarioCount, caseCount, inAgentCount] = await Promise.all([
-            prisma.rule.count(),
-            prisma.problemScenario.count(),
-            prisma.testCase.count(),
-            prisma.problemScenario.count({ where: { inAgent: true } }),
-        ]);
+        const thirtyDaysAgo = new Date();
+        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+        [ruleCount, scenarioCount, caseCount, inAgentCount, testRunTotal, testRunsLast30Days] =
+            await Promise.all([
+                prisma.rule.count(),
+                prisma.problemScenario.count(),
+                prisma.testCase.count(),
+                prisma.problemScenario.count({ where: { inAgent: true } }),
+                prisma.testRun.count(),
+                prisma.testRun.count({
+                    where: { startTime: { gte: thirtyDaysAgo } },
+                }),
+            ]);
     } catch {
-        // 未执行 db push 时忽略
+        // 未执行 db push 等异常时保持 0
     }
     try {
-        myAgentCount = await countCursorAgents();
+        skillCount = await countSkills();
     } catch {
-        // 读本地 agent 目录失败时忽略
+        // 扫描 skill 目录失败时忽略
     }
-    const counts = [0, ruleCount, caseCount, scenarioCount, myAgentCount, inAgentCount, 0, 0, 0];
+
+    /** 缺陷分析暂无独立数据模型，占位为 0；排查工具页固定 2 类能力（tbgr / CSV） */
+    const defectPlaceholder = 0;
+    const troubleshootToolsCount = 2;
+
+    const counts = [
+        ruleCount,
+        caseCount,
+        scenarioCount,
+        skillCount,
+        testRunTotal,
+        testRunsLast30Days,
+        defectPlaceholder,
+        inAgentCount,
+        troubleshootToolsCount,
+    ];
 
     return (
-        <div>
-            <div className="mb-8">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                    智能测试管理
-                </h1>
+        <div className="space-y-8">
+            <div className="relative overflow-hidden rounded-2xl border border-slate-200/90 bg-gradient-to-br from-white via-indigo-50/[0.35] to-slate-50 px-5 py-8 shadow-sm sm:px-8 sm:py-10">
+                <div
+                    className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-primary-400/10 blur-3xl"
+                    aria-hidden
+                />
+                <div
+                    className="pointer-events-none absolute -bottom-20 -left-16 h-56 w-56 rounded-full bg-violet-400/10 blur-3xl"
+                    aria-hidden
+                />
+                <div className="relative">
+                    <p className="text-xs font-medium uppercase tracking-wider text-primary-600">Dashboard</p>
+                    <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                        智能测试管理
+                    </h1>
+                    <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600">
+                        集中管理知识库、AI 用例、回归与质量分析，一站式完成测试工作流。
+                    </p>
+                </div>
             </div>
 
-            <div>
-                <h2 className="mb-4 text-lg font-semibold text-slate-900">功能模块</h2>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <section className="space-y-4">
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                    <div>
+                        <h2 className="text-lg font-semibold tracking-tight text-slate-900">功能模块</h2>
+                        <p className="mt-0.5 text-sm text-slate-500">与顶部导航名称一致，快速进入各能力</p>
+                    </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:gap-5">
                     {modules.map((m, i) => {
                         const cardClass =
-                            'group card flex flex-col overflow-hidden p-5 transition-all hover:shadow-card-hover';
+                            'group relative flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-5 shadow-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary-200/80 hover:shadow-card-hover';
                         const content = (
                             <>
-                                <div className="mb-3 flex items-center justify-between">
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-100 text-primary-600">
-                                        <svg
-                                            className="h-4 w-4"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            viewBox="0 0 24 24"
-                                        >
-                                            <path
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                                strokeWidth={2}
-                                                d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
-                                            />
-                                        </svg>
+                                <div className="mb-4 flex items-start justify-between gap-3">
+                                    <span
+                                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl shadow-sm ring-1 ring-black/5 transition-shadow duration-200 ${m.accent.iconWrap} ${m.accent.glow}`}
+                                    >
+                                        <ModuleGlyph name={m.icon} />
                                     </span>
-                                    <span className="text-xl font-bold tabular-nums text-slate-900 group-hover:text-primary-600">
+                                    <span className="text-2xl font-bold tabular-nums leading-none text-slate-900 transition-colors group-hover:text-primary-600">
                                         {counts[i] ?? 0}
                                     </span>
                                 </div>
-                                <h3 className="font-semibold text-slate-900">{m.title}</h3>
-                                <p className="mt-1 text-sm text-slate-500">{m.desc}</p>
+                                <h3 className="text-[0.9375rem] font-semibold leading-snug text-slate-900">
+                                    {m.title}
+                                </h3>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-500">{m.desc}</p>
+                                <span className="mt-4 inline-flex items-center text-xs font-medium text-primary-600 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                    进入
+                                    <svg
+                                        className="ml-0.5 h-3.5 w-3.5 translate-x-0 transition-transform group-hover:translate-x-0.5"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        viewBox="0 0 24 24"
+                                        aria-hidden
+                                    >
+                                        <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth={2}
+                                            d="M9 5l7 7-7 7"
+                                        />
+                                    </svg>
+                                </span>
                             </>
                         );
-                        return (m as { external?: boolean }).external ? (
-                            <a
-                                key={m.href}
-                                href={m.href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={cardClass}
-                            >
-                                {content}
-                            </a>
-                        ) : (
+                        return (
                             <Link key={m.href} href={m.href} className={cardClass}>
                                 {content}
                             </Link>
                         );
                     })}
                 </div>
-            </div>
+            </section>
         </div>
     );
 }
