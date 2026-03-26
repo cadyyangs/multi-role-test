@@ -509,23 +509,35 @@ export function QualityAnalysisClient() {
                     <h2 className="mb-2 text-lg font-semibold text-slate-900">{data.p1PlusBugs.title}</h2>
                     {data.p1PlusBugs.rows.length > 0 && (
                         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-                            <table className="min-w-[900px] w-full text-sm">
+                            <table className="min-w-[1100px] w-full text-sm">
                                 <thead>
                                     <tr className="border-b border-slate-200 bg-slate-50 text-left">
                                         <th className="px-3 py-2 font-semibold">序号</th>
                                         <th className="px-3 py-2 font-semibold">优先级</th>
                                         <th className="px-3 py-2 font-semibold">平台</th>
-                                        <th className="px-3 py-2 font-semibold">问题描述</th>
+                                        <th className="px-3 py-2 font-semibold">问题工单</th>
                                         <th className="px-3 py-2 font-semibold">产生原因 & 防患未然</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {data.p1PlusBugs.rows.map((r) => (
-                                        <tr key={r.index} className="border-b border-slate-100">
+                                        <tr key={r.id || r.index} className="border-b border-slate-100">
                                             <td className="px-3 py-2 tabular-nums">{r.index}</td>
                                             <td className="px-3 py-2">{r.priority}</td>
                                             <td className="px-3 py-2">{r.platform}</td>
-                                            <td className="px-3 py-2 text-slate-700">{r.description}</td>
+                                            <td className="px-3 py-2 text-slate-800">
+                                                <a
+                                                    href={r.url}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="text-primary-600 hover:underline"
+                                                >
+                                                    {r.id} {r.title}
+                                                </a>
+                                                <p className="mt-1 text-xs text-slate-500">
+                                                    状态：{r.state}
+                                                </p>
+                                            </td>
                                             <td className="px-3 py-2 text-slate-600">{r.rootCause}</td>
                                         </tr>
                                     ))}

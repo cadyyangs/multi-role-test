@@ -774,6 +774,11 @@ function calculateCharts(items: any[], previousItems: any[] = [], compare = fals
 }
 
 function getP1PlusBugs(items: any[]) {
+    // 与"线上 P1 问题数"指标使用相同的过滤逻辑（有效反馈问题数）
+    // 反馈来源 ID 配置（fankuilaiyuan）
+    // 6436c3742826272d7e16312c = 用户反馈
+    const USER_FEEDBACK_SOURCE = '6436c3742826272d7e16312c';  // 用户反馈
+    
     // 优先级 ID 配置（与指标计算保持一致）
     // 5cb9466afda1ce4ca0090005 = 最高（P0）
     // 5cb9466afda1ce4ca0090004 = 较高（P1）
@@ -790,15 +795,28 @@ function getP1PlusBugs(items: any[]) {
         return false;
     };
     
-    const p1Plus = items.filter(isP1Priority);
+    // 有效反馈过滤（与指标统计口径一致）
+    const filterOnlineIssues = (i: any) => {
+        // 排除不解决&已拒绝
+        if (i.stateName && /拒绝 | 不解决 | 已取消/i.test(i.stateName)) return false;
+        if (i.excluded) return false;
+        // 反馈来源只属于：用户反馈
+        if (i.feedbackSource && i.feedbackSource !== USER_FEEDBACK_SOURCE) return false;
+        return true;
+    };
+    
+    const p1Plus = items.filter(i => filterOnlineIssues(i) && isP1Priority(i));
     
     return {
         title: `P1 级及以上 Bug：${p1Plus.length} 个`,
         rows: p1Plus.map((r, index) => ({
             index: index + 1,
+            id: r.id,
+            title: r.title,
+            url: r.url,
             priority: r.priority || 'P1',
+            state: r.stateName || '—',
             platform: r.platform || '—',
-            description: r.title,
             rootCause: r.rootCause || r.fixDescription || '待分析'
         }))
     };
