@@ -774,18 +774,50 @@ function calculateCharts(items: any[], previousItems: any[] = [], compare = fals
 }
 
 function getP1PlusBugs(items: any[]) {
-    const p1Plus = items.filter(i => 
-        i.priority && /P[01]/i.test(i.priority)
-    );
+    // 与"线上 P1 问题数"指标使用相同的过滤逻辑（有效反馈问题数）
+    // 反馈来源 ID 配置（fankuilaiyuan）
+    // 6436c3742826272d7e16312c = 用户反馈
+    const USER_FEEDBACK_SOURCE = '6436c3742826272d7e16312c';  // 用户反馈
+    
+    // 优先级 ID 配置（与指标计算保持一致）
+    // 5cb9466afda1ce4ca0090005 = 最高（P0）
+    // 5cb9466afda1ce4ca0090004 = 较高（P1）
+    const P1_PRIORITY_IDS = [
+        '5cb9466afda1ce4ca0090005',  // 最高
+        '5cb9466afda1ce4ca0090004',  // 较高
+    ];
+    
+    const isP1Priority = (i: any) => {
+        // 优先使用优先级 ID 匹配（更准确）
+        if (i.priorityId && P1_PRIORITY_IDS.includes(i.priorityId)) return true;
+        // 兼容：使用优先级名称匹配
+        if (i.priority && /P[01]|最高 | 较高/i.test(i.priority)) return true;
+        return false;
+    };
+    
+    // 有效反馈过滤（与指标统计口径一致）
+    const filterOnlineIssues = (i: any) => {
+        // 排除不解决&已拒绝
+        if (i.stateName && /拒绝 | 不解决 | 已取消/i.test(i.stateName)) return false;
+        if (i.excluded) return false;
+        // 反馈来源只属于：用户反馈
+        if (i.feedbackSource && i.feedbackSource !== USER_FEEDBACK_SOURCE) return false;
+        return true;
+    };
+    
+    const p1Plus = items.filter(i => filterOnlineIssues(i) && isP1Priority(i));
     
     return {
         title: `P1 级及以上 Bug：${p1Plus.length} 个`,
-        rows: p1Plus.map(r => ({
+        rows: p1Plus.map((r, index) => ({
+            index: index + 1,
             id: r.id,
             title: r.title,
-            priority: r.priority,
-            state: r.stateName,
-            assignee: r.assignee || '未分配'
+            url: r.url,
+            priority: r.priority || 'P1',
+            state: r.stateName || '—',
+            platform: r.platform || '—',
+            rootCause: r.rootCause || r.fixDescription || '待分析'
         }))
     };
 }
@@ -798,9 +830,14 @@ function getRollbacks(items: any[]) {
     return {
         summary: rollbacks.length > 0 ? `${rollbacks.length} 次回滚` : '无数据',
         rows: rollbacks.map(r => ({
+            time: formatTime(r.createdAt),
             id: r.id,
             title: r.title,
-            createdAt: r.createdAt
+            url: r.url,
+            priority: r.priority || '—',
+            state: r.stateName || '—',
+            platform: r.platform || '—',
+            detail: r.rootCause || r.fixDescription || '待分析'
         }))
     };
 }
@@ -813,11 +850,30 @@ function getFinancialLosses(items: any[]) {
     return {
         summary: financial.length > 0 ? `${financial.length} 起资损` : '无数据',
         rows: financial.map(r => ({
+            time: formatTime(r.createdAt),
             id: r.id,
             title: r.title,
-            createdAt: r.createdAt
+            url: r.url,
+            priority: r.priority || '—',
+            state: r.stateName || '—',
+            platform: r.platform || '—',
+            detail: r.compensation || r.rootCause || '待处理'
         }))
     };
+}
+
+function formatTime(dateInput: any): string {
+    if (!dateInput) return '—';
+    try {
+        const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+        if (isNaN(date.getTime())) return '—';
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    } catch {
+        return '—';
+    }
 }
 
 function getNewIntroBugs(items: any[]) {
