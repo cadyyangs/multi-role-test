@@ -11,29 +11,49 @@ import { generateQualitySummary } from '@/lib/llm-quality-summary';
 
 export const dynamic = 'force-dynamic';
 
-// 简单的内存缓存（5 分钟过期）
-const cache = new Map<string, { data: any; timestamp: number }>();
-const CACHE_TTL = 5 * 60 * 1000; // 5 分钟
+// 两级缓存：原始数据缓存（10 分钟）+ 完整报告缓存（5 分钟）
+const rawCache = new Map<string, { data: any[]; timestamp: number }>();
+const reportCache = new Map<string, { data: any; timestamp: number }>();
+const RAW_CACHE_TTL = 10 * 60 * 1000; // 10 分钟
+const REPORT_CACHE_TTL = 5 * 60 * 1000; // 5 分钟
 
 // 缓存版本号（用于强制失效）
-const CACHE_VERSION = 'v5-intro-reason';
+const CACHE_VERSION = 'v6-raw-cache';
 
-function getCacheKey(period: string, compare: boolean): string {
-    return `${CACHE_VERSION}-${period}-${compare}`;
+function getRawCacheKey(start: string, end: string): string {
+    return `${CACHE_VERSION}-raw-${start}-${end}`;
 }
 
-function getFromCache(key: string): any | null {
-    const cached = cache.get(key);
+function getReportCacheKey(period: string, compare: boolean): string {
+    return `${CACHE_VERSION}-report-${period}-${compare}`;
+}
+
+function getFromRawCache(key: string): any[] | null {
+    const cached = rawCache.get(key);
     if (!cached) return null;
-    if (Date.now() - cached.timestamp > CACHE_TTL) {
-        cache.delete(key);
+    if (Date.now() - cached.timestamp > RAW_CACHE_TTL) {
+        rawCache.delete(key);
         return null;
     }
     return cached.data;
 }
 
-function setCache(key: string, data: any) {
-    cache.set(key, { data, timestamp: Date.now() });
+function setRawCache(key: string, data: any[]) {
+    rawCache.set(key, { data, timestamp: Date.now() });
+}
+
+function getFromReportCache(key: string): any | null {
+    const cached = reportCache.get(key);
+    if (!cached) return null;
+    if (Date.now() - cached.timestamp > REPORT_CACHE_TTL) {
+        reportCache.delete(key);
+        return null;
+    }
+    return cached.data;
+}
+
+function setReportCache(key: string, data: any) {
+    reportCache.set(key, { data, timestamp: Date.now() });
 }
 
 export async function GET(request: NextRequest) {
@@ -41,20 +61,69 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const periodStr = searchParams.get('period');
         const compare = searchParams.get('compare') !== 'false';
+        const forceRefresh = searchParams.get('refresh') === 'true'; // 手动刷新标志
 
         const p = parsePeriodParam(periodStr);
         const { start, end, label } = periodToRange(p);
         const prevRange = compare ? previousPeriodRange(p) : null;
 
+        const cacheKey = getReportCacheKey(periodStr, compare);
+        
+        // 优先检查完整报告缓存（除非强制刷新）
+        if (!forceRefresh) {
+            const cachedReport = getFromReportCache(cacheKey);
+            if (cachedReport) {
+                console.log('[quality-report] 缓存命中:', label);
+                return NextResponse.json(cachedReport);
+            }
+        }
+
         console.log('[quality-report] 查询周期:', label, '范围:', start.toISOString(), '-', end.toISOString());
 
-        // 从 PingCode 获取缺陷数据
-        const [currentItems, previousItems] = await Promise.all([
-            fetchPingCodeItemsForRange(start, end),
-            prevRange
-                ? fetchPingCodeItemsForRange(prevRange.start, prevRange.end)
-                : Promise.resolve([]),
-        ]);
+        // 检查原始数据缓存
+        const currentRawKey = getRawCacheKey(start.toISOString(), end.toISOString());
+        const prevRawKey = prevRange ? getRawCacheKey(prevRange.start.toISOString(), prevRange.end.toISOString()) : null;
+        
+        let currentItems = getFromRawCache(currentRawKey);
+        let previousItems: any[] = [];
+        
+        // 并行请求本期和对比期数据（如果缓存未命中）
+        const fetchPromises: Promise<void>[] = [];
+        
+        if (currentItems) {
+            console.log('[quality-report] 原始数据缓存命中（本期）');
+        } else {
+            console.log('[quality-report] 从 PingCode 获取本期数据...');
+            fetchPromises.push(
+                fetchPingCodeItemsForRange(start, end).then(items => {
+                    currentItems = items;
+                    setRawCache(currentRawKey, items);
+                    console.log('[quality-report] 本期数据获取完成:', items.length, '条');
+                })
+            );
+        }
+        
+        if (prevRange && prevRawKey) {
+            const cachedPrev = getFromRawCache(prevRawKey);
+            if (cachedPrev) {
+                previousItems = cachedPrev;
+                console.log('[quality-report] 原始数据缓存命中（对比期）');
+            } else {
+                console.log('[quality-report] 从 PingCode 获取对比期数据...');
+                fetchPromises.push(
+                    fetchPingCodeItemsForRange(prevRange.start, prevRange.end).then(items => {
+                        previousItems = items;
+                        setRawCache(prevRawKey, items);
+                        console.log('[quality-report] 对比期数据获取完成:', items.length, '条');
+                    })
+                );
+            }
+        }
+        
+        // 等待所有请求完成
+        if (fetchPromises.length > 0) {
+            await Promise.all(fetchPromises);
+        }
 
         console.log('[quality-report] 获取到数据:', currentItems.length, '条');
         
@@ -86,7 +155,8 @@ export async function GET(request: NextRequest) {
         const { currentCount, currentRepairRate, currentP1, currentRollbacks, currentFinancial } = result;
         
         // 计算图表数据（使用有效反馈问题数）
-        const charts = calculateCharts(currentOnline);
+        const previousOnline = prevRange ? filterOnlineIssues(previousItems) : [];
+        const charts = calculateCharts(currentOnline, previousOnline, compare);
         console.log('[quality-report] charts 数据:', JSON.stringify(charts, null, 2).slice(0, 500));
         
         // 获取 P1+ Bug、回滚、资损详情
@@ -95,23 +165,27 @@ export async function GET(request: NextRequest) {
         const financialLosses = getFinancialLosses(currentItems);
         const newIntroBugsBase = getNewIntroBugs(currentItems);
         
-        // LLM 分析引入原因（优先使用 problemReason 和 fixDescription）
-        const reasonMap =
-            newIntroBugsBase.rows.length > 0
-                ? await analyzeIntroductionReasons(
-                      newIntroBugsBase.rows.map((r) => ({
-                          id: r.id,
-                          title: r.title,
-                          platform: r.platform,
-                          problemReason: r.problemReason,
-                          fixDescription: r.fixDescription,
-                      })),
-                  )
-                : {};
+        // LLM 分析引入原因和防范措施
+        const reasonMap = newIntroBugsBase.rows.length > 0
+            ? await analyzeIntroductionReasons(
+                  newIntroBugsBase.rows.map((r) => ({
+                      id: r.id,
+                      title: r.title,
+                      platform: r.platform,
+                      problemReason: r.problemReason,
+                      fixDescription: r.fixDescription,
+                  })),
+              )
+            : {};
         
-        // LLM 分析防范未然措施（需要先有引入原因）
+        // 调试：检查 reasonMap
+        console.log('[quality-report] reasonMap keys:', Object.keys(reasonMap).slice(0, 5));
+        console.log('[quality-report] newIntroBugsBase rows[0].id:', newIntroBugsBase.rows[0]?.id);
+        console.log('[quality-report] reasonMap[firstId]:', reasonMap[newIntroBugsBase.rows[0]?.id]);
+        
+        // 有了原因后，再请求防范措施
         const preventionInput = newIntroBugsBase.rows
-            .filter((r) => reasonMap[r.id] && reasonMap[r.id] !== '待分析')
+            .filter((r) => reasonMap[r.id] && !reasonMap[r.id].includes('未配置') && !reasonMap[r.id].includes('失败'))
             .map((r) => ({
                 id: r.id,
                 title: r.title,
@@ -119,34 +193,47 @@ export async function GET(request: NextRequest) {
                 introductionReason: reasonMap[r.id] || '',
             }));
         
-        const preventionMap =
-            preventionInput.length > 0
-                ? await analyzePreventionMeasures(preventionInput)
-                : {};
+        const preventionMap = preventionInput.length > 0
+            ? await analyzePreventionMeasures(preventionInput)
+            : {};
         
         const newIntroBugs = {
             ...newIntroBugsBase,
             rows: newIntroBugsBase.rows.map((row) => ({
                 ...row,
-                introductionReason: reasonMap[row.id] ?? '待分析',
-                preventionMeasure: preventionMap[row.id] ?? '待分析',
+                introductionReason: reasonMap[row.id] || '待分析',
+                preventionMeasure: preventionMap[row.id] || '待分析',
             })),
         };
 
-        console.log('[quality-report] 新引入问题数:', newIntroBugs.rows.length);
-
         // 生成 LLM 质量分析总结
-        const llmSummary = await generateQualitySummary({
-            periodLabel: label,
-            indicators,
-            charts,
-            p1PlusBugs,
-            rollbacks,
-            financialLosses,
-            newIntroBugs,
-        });
+        let llmSummary: any = null;
+        try {
+            console.log('[quality-report] 开始生成 LLM 总结...');
+            llmSummary = await generateQualitySummary({
+                periodLabel: label,
+                indicators,
+                charts,
+                p1PlusBugs,
+                rollbacks,
+                financialLosses,
+                newIntroBugs,
+            });
+            console.log('[quality-report] LLM 总结生成完成');
+        } catch (e) {
+            console.error('[quality-report] LLM 总结错误:', e);
+            // 出错时使用规则生成
+            llmSummary = {
+                keyFindings: [`本期共 ${indicators[0].currentValue} 个有效反馈问题`],
+                risks: [],
+                recommendations: [],
+                actionPlan: [],
+                overallScore: 75,
+                overallRating: '良好'
+            };
+        }
 
-        const response = NextResponse.json({
+        const reportData = {
             periodLabel: label,
             compareLabel: prevRange ? prevRange.label : '',
             source: 'pingcode',
@@ -178,9 +265,13 @@ export async function GET(request: NextRequest) {
                 },
                 pingcodeSourceUrl: 'https://pingcode.intra.gaoding.com/insight/views/HLG/dashboards/0rclt9EX',
             }
-        });
+        };
         
-        return response;
+        // 缓存完整报告
+        setReportCache(cacheKey, reportData);
+        console.log('[quality-report] 报告已缓存');
+        
+        return NextResponse.json(reportData);
     } catch (e) {
         console.error('[quality-report] 错误:', e);
         return NextResponse.json({ error: '质量报告生成失败：' + (e as Error).message }, { status: 500 });
@@ -476,7 +567,7 @@ function getStatus(current: number, prev: number | null, threshold: number, high
     }
 }
 
-function calculateCharts(items: any[]) {
+function calculateCharts(items: any[], previousItems: any[] = [], compare = false) {
     // 优先级分布
     const priorityCount: Record<string, number> = {};
     items.forEach(item => {
@@ -489,6 +580,20 @@ function calculateCharts(items: any[]) {
         count,
         percent: items.length > 0 ? Number(((count / items.length) * 100).toFixed(2)) : 0
     }));
+    
+    // 对比期优先级分布
+    const previousPriorityPie = compare && previousItems.length > 0 ? (() => {
+        const prevCount: Record<string, number> = {};
+        previousItems.forEach(item => {
+            const priority = item.priority || '其他';
+            prevCount[priority] = (prevCount[priority] || 0) + 1;
+        });
+        return Object.entries(prevCount).map(([label, count]) => ({
+            label,
+            count,
+            percent: previousItems.length > 0 ? Number(((count / previousItems.length) * 100).toFixed(2)) : 0
+        }));
+    })() : [];
     
     // 月度趋势
     const monthlyCount: Record<string, number> = {};
@@ -515,6 +620,32 @@ function calculateCharts(items: any[]) {
         count: monthlyCount[month] || 0
     }));
     
+    // 对比期月度趋势
+    const previousMonthlyTrend = compare && previousItems.length > 0 ? (() => {
+        const prevMonthlyCount: Record<string, number> = {};
+        previousItems.forEach(item => {
+            try {
+                const createdAt = item.createdAt;
+                let date: Date;
+                if (typeof createdAt === 'string') {
+                    date = new Date(createdAt);
+                } else {
+                    date = new Date();
+                }
+                if (!isNaN(date.getTime())) {
+                    const month = date.toISOString().slice(5, 7);
+                    prevMonthlyCount[month] = (prevMonthlyCount[month] || 0) + 1;
+                }
+            } catch (e) {
+                // 忽略日期转换错误
+            }
+        });
+        return ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(month => ({
+            month,
+            count: prevMonthlyCount[month] || 0
+        }));
+    })() : [];
+    
     // 修复率（保留 2 位小数）
     const resolved = items.filter(i => i.isResolved).length;
     const repairRate = items.length > 0 ? Number(((resolved / items.length) * 100).toFixed(2)) : 0;
@@ -534,6 +665,18 @@ function calculateCharts(items: any[]) {
         .map(([label, value]) => ({ label, value }))
         .sort((a, b) => b.value - a.value); // 按数量降序排序
     
+    // 对比期平台分布
+    const previousPlatformRadar = compare && previousItems.length > 0 ? (() => {
+        const prevPlatformCount: Record<string, number> = {};
+        previousItems.forEach(item => {
+            const platform = item.platform || '其他';
+            prevPlatformCount[platform] = (prevPlatformCount[platform] || 0) + 1;
+        });
+        return Object.entries(prevPlatformCount)
+            .map(([label, value]) => ({ label, value }))
+            .sort((a, b) => b.value - a.value);
+    })() : [];
+    
     // 问题分类统计（从"wentifenlei"字段获取）
     const problemCategoryCount: Record<string, number> = {};
     items.forEach(item => {
@@ -548,6 +691,22 @@ function calculateCharts(items: any[]) {
             percent: items.length > 0 ? Number(((count / items.length) * 100).toFixed(2)) : 0
         }))
         .sort((a, b) => b.count - a.count);
+    
+    // 对比期问题分类
+    const previousProblemCategoryPie = compare && previousItems.length > 0 ? (() => {
+        const prevCategoryCount: Record<string, number> = {};
+        previousItems.forEach(item => {
+            const category = item.problemCategory || '未分类';
+            prevCategoryCount[category] = (prevCategoryCount[category] || 0) + 1;
+        });
+        return Object.entries(prevCategoryCount)
+            .map(([label, count]) => ({
+                label,
+                count,
+                percent: previousItems.length > 0 ? Number(((count / previousItems.length) * 100).toFixed(2)) : 0
+            }))
+            .sort((a, b) => b.count - a.count);
+    })() : [];
     
     // 缺陷类别统计（从"bug_type"字段获取）
     const defectTypeCount: Record<string, number> = {};
@@ -564,9 +723,33 @@ function calculateCharts(items: any[]) {
         }))
         .sort((a, b) => b.count - a.count);
     
+    // 对比期缺陷类别
+    const previousDefectTypePie = compare && previousItems.length > 0 ? (() => {
+        const prevDefectCount: Record<string, number> = {};
+        previousItems.forEach(item => {
+            const defectType = item.defectType || '未分类';
+            prevDefectCount[defectType] = (prevDefectCount[defectType] || 0) + 1;
+        });
+        return Object.entries(prevDefectCount)
+            .map(([label, count]) => ({
+                label,
+                count,
+                percent: previousItems.length > 0 ? Number(((count / previousItems.length) * 100).toFixed(2)) : 0
+            }))
+            .sort((a, b) => b.count - a.count);
+    })() : [];
+    
+    // 对比期修复率和新引入率
+    const prevResolved = previousItems.filter(i => i.isResolved).length;
+    const prevRepairRate = previousItems.length > 0 ? Number(((prevResolved / previousItems.length) * 100).toFixed(2)) : 0;
+    const prevNewIntroCount = previousItems.filter(i => i.isNewIntro).length;
+    const prevNewIntroPercent = previousItems.length > 0 ? Number(((prevNewIntroCount / previousItems.length) * 100).toFixed(2)) : 0;
+    
     return {
         repairRate,
         newIntroPercent,
+        previousRepairRate: compare ? prevRepairRate : null,
+        previousNewIntroPercent: compare ? prevNewIntroPercent : null,
         warningLine: 10, // 警戒线
         chartNotes: {
             repair: '已关闭/已验证/已发布',
@@ -578,10 +761,15 @@ function calculateCharts(items: any[]) {
             defectType: '缺陷类别分布',
         },
         priorityPie: priorityPie.length > 0 ? priorityPie : [{ label: '无数据', count: 0, percent: 0 }],
+        previousPriorityPie: previousPriorityPie.length > 0 ? previousPriorityPie : [],
         platformRadar: platformRadar.length > 0 ? platformRadar : [{ label: '—', value: 0 }],
+        previousPlatformRadar: previousPlatformRadar.length > 0 ? previousPlatformRadar : [],
         problemCategoryPie: problemCategoryPie.length > 0 ? problemCategoryPie : [{ label: '无数据', count: 0, percent: 0 }],
+        previousProblemCategoryPie: previousProblemCategoryPie.length > 0 ? previousProblemCategoryPie : [],
         defectTypePie: defectTypePie.length > 0 ? defectTypePie : [{ label: '无数据', count: 0, percent: 0 }],
-        monthlyTrend
+        previousDefectTypePie: previousDefectTypePie.length > 0 ? previousDefectTypePie : [],
+        monthlyTrend,
+        previousMonthlyTrend
     };
 }
 

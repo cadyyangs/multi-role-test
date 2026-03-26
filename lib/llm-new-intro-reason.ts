@@ -11,17 +11,24 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const OPENAI_API_BASE =
     process.env.OPENAI_API_BASE ||
     'https://dashscope.aliyuncs.com/compatible-mode/v1';
-/** 百炼文本模型名，如 qwen-plus、qwen-turbo、qwen-max；未设置且为 dashscope 时默认 qwen-plus */
+/** 百炼文本模型名，如 qwen-plus、qwen-turbo、qwen-max */
 const OPENAI_MODEL = process.env.OPENAI_MODEL;
 
 function resolveApiUrl(): string {
     const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return base.includes('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+    // 确保 URL 以 /chat/completions 结尾
+    if (base.endsWith('/chat/completions')) {
+        return base;
+    }
+    if (base.includes('/v1')) {
+        return `${base}/chat/completions`;
+    }
+    return `${base}/v1/chat/completions`;
 }
 
 function resolveTextModel(): string {
-    const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return OPENAI_MODEL || (base.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini');
+    // 百炼默认使用 qwen-plus
+    return OPENAI_MODEL || 'qwen-plus';
 }
 
 function parseReasonsJson(raw: string): Array<{ id: string; introductionReason: string }> {
@@ -107,33 +114,40 @@ ${JSON.stringify(payload, null, 2)}`;
                 temperature: 0.2,
             }),
         });
+        
         const data = (await res.json()) as {
             choices?: Array<{ message?: { content?: string } }>;
             error?: { message?: string };
         };
+        
         if (!res.ok || data.error) {
-            console.error('[llm-new-intro-reason]', data.error || res.statusText);
+            console.error('[llm-new-intro-reason] API 错误:', data.error || res.statusText);
             return Object.fromEntries(rows.map((r) => [r.id, fallbackError]));
         }
+        
         const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+        
         if (!content) {
             return Object.fromEntries(rows.map((r) => [r.id, fallbackError]));
         }
+        
         let parsed: Array<{ id: string; introductionReason: string }>;
         try {
             parsed = parseReasonsJson(content);
         } catch (e) {
-            console.error('[llm-new-intro-reason] JSON parse', e);
+            console.error('[llm-new-intro-reason] JSON 解析错误:', e);
             return Object.fromEntries(rows.map((r) => [r.id, fallbackError]));
         }
+        
         const map: Record<string, string> = {};
         for (const r of rows) {
             const hit = parsed.find((p) => p.id === r.id);
-            map[r.id] = hit?.introductionReason || fallbackError;
+            map[r.id] = hit?.introductionReason || '分析失败';
         }
+        
         return map;
     } catch (e) {
-        console.error('[llm-new-intro-reason]', e);
+        console.error('[llm-new-intro-reason] 异常:', e);
         return Object.fromEntries(rows.map((r) => [r.id, fallbackError]));
     }
 }

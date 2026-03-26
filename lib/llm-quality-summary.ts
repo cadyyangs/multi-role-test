@@ -14,12 +14,19 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL;
 
 function resolveApiUrl(): string {
     const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return base.includes('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+    // 确保 URL 以 /chat/completions 结尾
+    if (base.endsWith('/chat/completions')) {
+        return base;
+    }
+    if (base.includes('/v1')) {
+        return `${base}/chat/completions`;
+    }
+    return `${base}/v1/chat/completions`;
 }
 
 function resolveTextModel(): string {
-    const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return OPENAI_MODEL || (base.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini');
+    // 百炼默认使用 qwen-plus
+    return OPENAI_MODEL || 'qwen-plus';
 }
 
 export type QualityIndicator = {
@@ -72,8 +79,11 @@ export async function generateQualitySummary(
     const fallback = generateRuleBasedSummary(input);
 
     if (!OPENAI_API_KEY) {
+        console.log('[llm-quality-summary] 未配置 OPENAI_API_KEY，使用规则生成');
         return fallback;
     }
+    
+    console.log('[llm-quality-summary] 开始调用 LLM API...');
 
     const system = `你是资深的质量管理专家，擅长电商/SaaS 系统的质量分析与改进。
 请根据提供的质量指标数据，生成一份专业的质量分析总结报告。
@@ -149,13 +159,18 @@ ${input.indicators.map(i => `- ${i.name}: ${i.currentValue}（${i.status}）- ${
             error?: { message?: string };
         };
 
+        console.log('[llm-quality-summary] API 响应状态:', res.status, '有 choices:', !!data.choices?.length);
+
         if (!res.ok || data.error) {
             console.error('[llm-quality-summary] API error:', data.error || res.statusText);
             return fallback;
         }
 
         const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+        console.log('[llm-quality-summary] LLM 返回内容长度:', content.length);
+        
         if (!content) {
+            console.warn('[llm-quality-summary] LLM 返回空内容');
             return fallback;
         }
 

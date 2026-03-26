@@ -238,8 +238,7 @@ export default async function DashboardPage() {
         // 扫描 skill 目录失败时忽略
     }
 
-    /** 质量分析入口计数占位；排查工具页固定 2 类能力（tbgr / CSV） */
-    const qualityAnalysisPlaceholder = 0;
+    /** 排查工具页固定 2 类能力（tbgr / CSV） */
     const troubleshootToolsCount = 2;
 
     const counts = [
@@ -249,7 +248,6 @@ export default async function DashboardPage() {
         skillCount,
         testRunTotal,
         testRunsLast30Days,
-        qualityAnalysisPlaceholder,
         inAgentCount,
         troubleshootToolsCount,
     ];
@@ -280,7 +278,7 @@ export default async function DashboardPage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                     <div>
                         <h2 className="text-lg font-semibold tracking-tight text-slate-900">功能模块</h2>
-                        <p className="mt-0.5 text-sm text-slate-500">与顶部导航名称一致，快速进入各能力</p>
+
                     </div>
                 </div>
 
@@ -296,9 +294,11 @@ export default async function DashboardPage() {
                                     >
                                         <ModuleGlyph name={m.icon} />
                                     </span>
-                                    <span className="text-2xl font-bold tabular-nums leading-none text-slate-900 transition-colors group-hover:text-primary-600">
-                                        {counts[i] ?? 0}
-                                    </span>
+                                    {m.title !== '质量分析' && m.title !== '排查工具' && (
+                                        <span className="text-2xl font-bold tabular-nums leading-none text-slate-900 transition-colors group-hover:text-primary-600">
+                                            {counts[i] ?? 0}
+                                        </span>
+                                    )}
                                 </div>
                                 <h3 className="text-[0.9375rem] font-semibold leading-snug text-slate-900">
                                     {m.title}

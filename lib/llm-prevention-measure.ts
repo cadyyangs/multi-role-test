@@ -14,12 +14,19 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL;
 
 function resolveApiUrl(): string {
     const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return base.includes('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+    // 确保 URL 以 /chat/completions 结尾
+    if (base.endsWith('/chat/completions')) {
+        return base;
+    }
+    if (base.includes('/v1')) {
+        return `${base}/chat/completions`;
+    }
+    return `${base}/v1/chat/completions`;
 }
 
 function resolveTextModel(): string {
-    const base = OPENAI_API_BASE.replace(/\/$/, '');
-    return OPENAI_MODEL || (base.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini');
+    // 百炼默认使用 qwen-plus
+    return OPENAI_MODEL || 'qwen-plus';
 }
 
 export type PreventionMeasureInput = {

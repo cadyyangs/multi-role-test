@@ -45,25 +45,20 @@ export function periodToRange(p: QualityPeriod): { start: Date; end: Date; label
     return { start, end, label: `${p.year}年Q${p.quarter}` };
 }
 
-/** 同比：上一完整周期 */
+/** 同比：上一年同周期（Q1 对比去年 Q1，Q2 对比去年 Q2，以此类推） */
 export function previousPeriodRange(p: QualityPeriod): { start: Date; end: Date; label: string } {
     if (p.kind === 'year') {
         return periodToRange({ kind: 'year', year: p.year - 1 });
     }
     if (p.kind === 'half') {
-        if (p.half === 1) {
-            return periodToRange({ kind: 'half', year: p.year - 1, half: 2 });
-        }
-        return periodToRange({ kind: 'half', year: p.year, half: 1 });
+        // H1 对比去年 H1，H2 对比去年 H2
+        return periodToRange({ kind: 'half', year: p.year - 1, half: p.half });
     }
-    if (p.quarter === 1) {
-        return periodToRange({ kind: 'quarter', year: p.year - 1, quarter: 4 });
+    if (p.kind === 'quarter') {
+        // Q1 对比去年 Q1，Q2 对比去年 Q2，以此类推
+        return periodToRange({ kind: 'quarter', year: p.year - 1, quarter: p.quarter });
     }
-    return periodToRange({
-        kind: 'quarter',
-        year: p.year,
-        quarter: (p.quarter - 1) as 1 | 2 | 3 | 4,
-    });
+    return periodToRange({ kind: 'year', year: p.year - 1 });
 }
 
 export function periodToQueryString(p: QualityPeriod): string {

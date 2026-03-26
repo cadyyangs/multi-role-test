@@ -377,13 +377,18 @@ function getCreatedIso(row: Record<string, unknown>): string | null {
 function buildCriteriaForRange(start: Date, end: Date): Record<string, unknown> {
     const beginSec = Math.floor(start.getTime() / 1000);
     const endSec = Math.floor(end.getTime() / 1000);
+    
+    // 优化：过滤 2025 年 1 月 1 日之前的数据，不再请求
+    const MIN_CREATE_TIMESTAMP = Math.floor(new Date('2025-01-01').getTime() / 1000);
+    const effectiveBegin = Math.max(beginSec, MIN_CREATE_TIMESTAMP);
+    
     const raw = process.env.PINGCODE_CRITERIA_JSON;
     if (raw && raw.trim()) {
         try {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
             return {
                 ...parsed,
-                date_range: { begin: beginSec, end: endSec },
+                date_range: { begin: effectiveBegin, end: endSec },
             };
         } catch (e) {
             console.error('[pingcode] PINGCODE_CRITERIA_JSON 解析失败', e);
@@ -395,7 +400,7 @@ function buildCriteriaForRange(start: Date, end: Date): Record<string, unknown> 
         mode: 1,
         sort_by: 'created_at',
         sort_type: -1,
-        date_range: { begin: beginSec, end: endSec },
+        date_range: { begin: effectiveBegin, end: endSec },
     };
 }
 
@@ -430,13 +435,18 @@ function defaultDefectCriteriaConditions(): unknown[] {
 function buildDefectViewCriteriaForRange(start: Date, end: Date): Record<string, unknown> {
     const beginSec = Math.floor(start.getTime() / 1000);
     const endSec = Math.floor(end.getTime() / 1000);
+    
+    // 优化：过滤 2025 年 1 月 1 日之前的数据，不再请求
+    const MIN_CREATE_TIMESTAMP = Math.floor(new Date('2025-01-01').getTime() / 1000);
+    const effectiveBegin = Math.max(beginSec, MIN_CREATE_TIMESTAMP);
+    
     const raw = process.env.PINGCODE_DEFECT_CRITERIA_JSON;
     if (raw && raw.trim()) {
         try {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
             return {
                 ...parsed,
-                date_range: { begin: beginSec, end: endSec },
+                date_range: { begin: effectiveBegin, end: endSec },
             };
         } catch (e) {
             console.error('[pingcode] PINGCODE_DEFECT_CRITERIA_JSON 解析失败', e);
@@ -454,7 +464,7 @@ function buildDefectViewCriteriaForRange(start: Date, end: Date): Record<string,
         group_by: '',
         show_type: 2,
         sort_type: -1,
-        date_range: { begin: beginSec, end: endSec },
+        date_range: { begin: effectiveBegin, end: endSec },
     };
 }
 
@@ -584,8 +594,20 @@ async function fetchDefectViewContentForRange(
 
     const path = `/api/agile/projects/${projectId}/defect/views/${viewId}/content`;
     const criteria = buildDefectViewCriteriaForRange(start, end);
-    // 优化：使用最大页面大小 500，减少请求次数
-    const pageSize = 500;
+    
+    // 优化：使用最大页面大小（默认 500，可通过环境变量调整）
+    // PingCode 默认 20 条/页，最大支持 500 条/页
+    const pageSize = parseInt(process.env.PINGCODE_PAGE_SIZE || '500', 10);
+    
+    // 调试：输出实际查询的时间范围
+    const criteriaBegin = (criteria.date_range as { begin?: number })?.begin;
+    console.log(
+        '[pingcode] 查询时间范围:',
+        '原始开始:', start.toISOString(),
+        '实际开始:', criteriaBegin ? new Date(criteriaBegin * 1000).toISOString() : 'N/A',
+        '结束:', end.toISOString(),
+        'pageSize:', pageSize,
+    );
 
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -604,7 +626,8 @@ async function fetchDefectViewContentForRange(
     try {
         let pi = 0;
         let pageCount = 1;
-        const maxPages = 10; // 优化：限制最多 10 页（500*10=5000 条）
+        const maxPages = 8; // 优化：限制最多 8 页（500*8=4000 条）
+        const requestTimeout = 30000; // 30 秒超时
 
         while (pi < pageCount && pi < maxPages) {
             const crit = {
@@ -613,6 +636,9 @@ async function fetchDefectViewContentForRange(
                 sort_type: criteria.sort_type ?? -1,
                 sort_direction:
                     typeof criteria.sort_direction === 'number' ? criteria.sort_direction : -1,
+                // 在 criteria 中也添加分页配置（某些 API 需要）
+                page_size: pageSize,
+                page_index: pi,
             };
             const body = {
                 addon_setting_id: addonId,
@@ -621,12 +647,18 @@ async function fetchDefectViewContentForRange(
                 ps: pageSize,
             };
 
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), requestTimeout);
+            
             const res = await fetch(`${base}${path}`, {
                 method: 'POST',
                 headers,
                 body: JSON.stringify(body),
                 cache: 'no-store',
+                signal: controller.signal,
             });
+            
+            clearTimeout(timeoutId);
 
             if (!res.ok) {
                 const errText = await res.text().catch(() => '');
@@ -636,12 +668,11 @@ async function fetchDefectViewContentForRange(
 
             const json = await res.json();
             const data = extractAgileListPayload(json);
-            if (process.env.NODE_ENV === 'development' && pi === 0) {
+            
+            // 调试：记录每页实际返回的数据量
+            if (process.env.NODE_ENV === 'development' || pi === 0) {
                 console.log(
-                    '[pingcode] defect/content page 0: count=',
-                    data.value.length,
-                    'page_count=',
-                    data.page_count,
+                    `[pingcode] defect/content page ${pi}: count=${data.value.length}, page_count=${data.page_count}, requested_ps=${pageSize}`,
                 );
             }
             if (!data.value.length) {
@@ -725,9 +756,10 @@ async function fetchAgileQueryWorkItemsForRange(
 
     const path = `/api/agile/queries/${queryId}/work-items`;
     const criteria = buildCriteriaForRange(start, end);
+    // 优化：使用最大页面大小 500（PingCode 上限）
     const pageSize = Math.min(
         500,
-        Math.max(20, parseInt(process.env.PINGCODE_PAGE_SIZE || '100', 10) || 100),
+        Math.max(20, parseInt(process.env.PINGCODE_PAGE_SIZE || '500', 10) || 500),
     );
 
     const headers: Record<string, string> = {
