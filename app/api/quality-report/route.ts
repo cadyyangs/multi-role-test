@@ -798,9 +798,9 @@ function getRollbacks(items: any[]) {
     return {
         summary: rollbacks.length > 0 ? `${rollbacks.length} 次回滚` : '无数据',
         rows: rollbacks.map(r => ({
-            id: r.id,
-            title: r.title,
-            createdAt: r.createdAt
+            time: formatTime(r.createdAt),
+            description: r.title,
+            detail: r.rootCause || r.fixDescription || '待分析'
         }))
     };
 }
@@ -813,11 +813,25 @@ function getFinancialLosses(items: any[]) {
     return {
         summary: financial.length > 0 ? `${financial.length} 起资损` : '无数据',
         rows: financial.map(r => ({
-            id: r.id,
-            title: r.title,
-            createdAt: r.createdAt
+            time: formatTime(r.createdAt),
+            description: r.title,
+            detail: r.compensation || r.rootCause || '待处理'
         }))
     };
+}
+
+function formatTime(dateInput: any): string {
+    if (!dateInput) return '—';
+    try {
+        const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+        if (isNaN(date.getTime())) return '—';
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    } catch {
+        return '—';
+    }
 }
 
 function getNewIntroBugs(items: any[]) {

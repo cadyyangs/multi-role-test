@@ -99,18 +99,26 @@ const halfGaugeOptions = {
 
 export function QualityAnalysisClient() {
     const [period, setPeriod] = useState('2026');
-    const [compare, setCompare] = useState(true);
-    const [loading, setLoading] = useState(false); // 初始不加载
+    const [compare, setCompare] = useState(false); // 默认不勾选同比对比
+    const [loading, setLoading] = useState(false);
     const [data, setData] = useState<ApiResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loadProgress, setLoadProgress] = useState('');
     const [cacheHit, setCacheHit] = useState(false);
+    const [staleData, setStaleData] = useState<ApiResponse | null>(null); // 上一次的结果
 
-    const load = useCallback(async (forceRefresh = false) => {
+    const load = useCallback(async (forceRefresh = false, showStaleFirst = false) => {
+        // 如果有旧数据且用户选择先展示旧数据，立即展示
+        if (showStaleFirst && staleData) {
+            setData(staleData);
+            setError(null);
+        }
+        
         setLoading(true);
         setError(null);
         setCacheHit(false);
-        setLoadProgress(forceRefresh ? '正在刷新数据...' : '正在连接 PingCode...');
+        setLoadProgress(forceRefresh ? '正在刷新数据...' : '正在加载数据...');
+        
         try {
             const q = new URLSearchParams({ period, compare: String(compare) });
             if (forceRefresh) {
@@ -129,6 +137,9 @@ export function QualityAnalysisClient() {
             const json = (await res.json()) as ApiResponse;
             setData(json);
             
+            // 保存为旧数据，供下次优先展示
+            setStaleData(json);
+            
             // 检测是否缓存命中（加载时间<500ms 视为缓存命中）
             if (loadTime < 500) {
                 setCacheHit(true);
@@ -136,28 +147,64 @@ export function QualityAnalysisClient() {
             } else {
                 setLoadProgress(`加载完成（${loadTime}ms）`);
             }
-        } catch {
-            setError('无法加载质量报告，请稍后重试');
-            setData(null);
+        } catch (err) {
+            console.error('加载失败:', err);
+            // 如果有旧数据，保持展示旧数据
+            if (!staleData) {
+                setError('无法加载质量报告，请稍后重试');
+                setData(null);
+            } else {
+                setLoadProgress('数据刷新失败，显示上次缓存结果');
+            }
         } finally {
             setLoading(false);
         }
-    }, [period, compare]);
+    }, [period, compare, staleData]);
 
-    // 只在首次渲染时加载默认数据（2026 年）
+    // 首次渲染时优先展示缓存数据（如果有），然后后台刷新
     useEffect(() => {
+        // 检查 sessionStorage 中是否有缓存数据
+        const cached = sessionStorage.getItem(`quality-report-${period}-${compare}`);
+        if (cached) {
+            try {
+                const parsed = JSON.parse(cached) as ApiResponse;
+                setStaleData(parsed);
+                setData(parsed); // 优先展示旧数据
+                setCacheHit(true);
+                setLoadProgress('显示缓存数据，后台刷新中...');
+                // 后台静默刷新
+                load(false, false);
+                return;
+            } catch (e) {
+                console.error('缓存解析失败:', e);
+            }
+        }
+        
+        // 没有缓存时才加载
         if (!data && !loading) {
             load();
         }
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (loading && !data) {
+    // 保存数据到 sessionStorage
+    useEffect(() => {
+        if (data) {
+            try {
+                sessionStorage.setItem(`quality-report-${period}-${compare}`, JSON.stringify(data));
+            } catch (e) {
+                console.error('缓存保存失败:', e);
+            }
+        }
+    }, [data, period, compare]);
+
+    // 只在首次加载且无数据时显示 loading
+    if (loading && !data && !staleData) {
         return (
             <div className="flex min-h-[40vh] flex-col items-center justify-center gap-4 p-8">
                 <div className="h-12 w-12 animate-spin rounded-full border-3 border-primary-500 border-t-transparent" />
                 <div className="text-center">
                     <p className="text-sm font-medium text-slate-700">{loadProgress}</p>
-                    <p className="mt-1 text-xs text-slate-500">首次加载约需 10-20 秒，后续 10 分钟内自动使用缓存</p>
+                    <p className="mt-1 text-xs text-slate-500">首次加载约需 10-20 秒，后续自动使用缓存</p>
                 </div>
             </div>
         );
@@ -199,6 +246,14 @@ export function QualityAnalysisClient() {
         ],
     };
 
+    const prevPieData = {
+        labels: charts.previousPriorityPie?.map((s) => s.label) || [],
+        datasets: [{
+            data: charts.previousPriorityPie?.map((s) => s.count) || [],
+            backgroundColor: ['#fb923c', '#7dd3fc', '#f87171', '#86efac'],
+        }],
+    };
+
     const problemCategoryData = {
         labels: charts.problemCategoryPie.map((s) => s.label),
         datasets: [
@@ -209,6 +264,14 @@ export function QualityAnalysisClient() {
         ],
     };
 
+    const prevProblemCategoryData = {
+        labels: charts.previousProblemCategoryPie?.map((s) => s.label) || [],
+        datasets: [{
+            data: charts.previousProblemCategoryPie?.map((s) => s.count) || [],
+            backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa', '#f472b6', '#9ca3af'],
+        }],
+    };
+
     const defectTypeData = {
         labels: charts.defectTypePie.map((s) => s.label),
         datasets: [
@@ -217,6 +280,14 @@ export function QualityAnalysisClient() {
                 backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa', '#f472b6', '#9ca3af', '#fb923c', '#2dd4bf', '#c084fc'],
             },
         ],
+    };
+
+    const prevDefectTypeData = {
+        labels: charts.previousDefectTypePie?.map((s) => s.label) || [],
+        datasets: [{
+            data: charts.previousDefectTypePie?.map((s) => s.count) || [],
+            backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa', '#f472b6', '#9ca3af', '#fb923c', '#2dd4bf', '#c084fc'],
+        }],
     };
 
     const radarData = {
@@ -280,7 +351,22 @@ export function QualityAnalysisClient() {
                             value={period}
                             onChange={(e) => {
                                 setPeriod(e.target.value);
-                                // 切换周期时重新加载数据
+                                // 切换周期时，优先展示缓存（如果有），然后后台刷新
+                                const newPeriod = e.target.value;
+                                const cached = sessionStorage.getItem(`quality-report-${newPeriod}-${compare}`);
+                                if (cached) {
+                                    try {
+                                        const parsed = JSON.parse(cached) as ApiResponse;
+                                        setStaleData(parsed);
+                                        setData(parsed);
+                                        setCacheHit(true);
+                                        setLoadProgress('显示缓存数据，后台刷新中...');
+                                        setTimeout(() => load(false, false), 0);
+                                        return;
+                                    } catch (e) {
+                                        console.error('缓存解析失败:', e);
+                                    }
+                                }
                                 setTimeout(() => load(), 0);
                             }}
                             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -298,7 +384,22 @@ export function QualityAnalysisClient() {
                             checked={compare}
                             onChange={(e) => {
                                 setCompare(e.target.checked);
-                                // 切换对比时重新加载数据
+                                // 切换对比时，优先展示缓存（如果有），然后后台刷新
+                                const newCompare = e.target.checked;
+                                const cached = sessionStorage.getItem(`quality-report-${period}-${newCompare}`);
+                                if (cached) {
+                                    try {
+                                        const parsed = JSON.parse(cached) as ApiResponse;
+                                        setStaleData(parsed);
+                                        setData(parsed);
+                                        setCacheHit(true);
+                                        setLoadProgress('显示缓存数据，后台刷新中...');
+                                        setTimeout(() => load(false, false), 0);
+                                        return;
+                                    } catch (e) {
+                                        console.error('缓存解析失败:', e);
+                                    }
+                                }
                                 setTimeout(() => load(), 0);
                             }}
                             className="rounded border-slate-300"
@@ -307,7 +408,7 @@ export function QualityAnalysisClient() {
                     </label>
                     <button
                         type="button"
-                        onClick={() => load(true)}
+                        onClick={() => load(true, true)}
                         disabled={loading}
                         className={`flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-70`}
                     >
@@ -317,7 +418,7 @@ export function QualityAnalysisClient() {
                                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                             </svg>
                         )}
-                        {loading ? '加载中...' : '刷新'}
+                        {loading ? '刷新中...' : '刷新'}
                     </button>
                     {cacheHit && (
                         <span className="text-xs text-emerald-600 font-medium">✓ 缓存已命中</span>
@@ -471,91 +572,114 @@ export function QualityAnalysisClient() {
                         <p className="mb-3 text-center text-sm font-medium text-slate-800">
                             线上问题修复率
                         </p>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div>
-                                <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
-                                <div className="relative mx-auto h-36 w-40">
-                                    <Doughnut
-                                        data={halfGaugeData(charts.repairRate, '#3b82f6')}
-                                        options={halfGaugeOptions}
-                                    />
-                                    <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
-                                        {charts.repairRate}%
+                        {compare && charts.previousRepairRate !== null && charts.previousRepairRate !== undefined ? (
+                            <>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
+                                        <div className="relative mx-auto h-36 w-40">
+                                            <Doughnut
+                                                data={halfGaugeData(charts.repairRate, '#3b82f6')}
+                                                options={halfGaugeOptions}
+                                            />
+                                            <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
+                                                {charts.repairRate}%
+                                            </div>
+                                        </div>
                                     </div>
-                                </div>
-                            </div>
-                            {charts.previousRepairRate !== null && charts.previousRepairRate !== undefined ? (
-                                <div>
-                                    <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
-                                    <div className="relative mx-auto h-36 w-40">
-                                        <Doughnut
-                                            data={halfGaugeData(charts.previousRepairRate, '#3b82f6')}
-                                            options={halfGaugeOptions}
-                                        />
-                                        <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
-                                            {charts.previousRepairRate}%
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
+                                        <div className="relative mx-auto h-36 w-40">
+                                            <Doughnut
+                                                data={halfGaugeData(charts.previousRepairRate, '#3b82f6')}
+                                                options={halfGaugeOptions}
+                                            />
+                                            <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
+                                                {charts.previousRepairRate}%
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
-                            ) : (
-                                <div className="flex items-center justify-center text-xs text-slate-400">无对比数据</div>
-                            )}
-                        </div>
-                        <div className="mt-3 flex justify-center gap-2 text-xs">
-                            <span className={`flex items-center gap-1 font-semibold ${
-                                charts.repairRate >= (charts.previousRepairRate ?? 0) ? 'text-emerald-600' : 'text-rose-600'
-                            }`}>
-                                {charts.repairRate >= (charts.previousRepairRate ?? 0) ? '↑' : '↓'}{Math.abs(charts.repairRate - (charts.previousRepairRate ?? 0)).toFixed(1)}pp
-                            </span>
-                        </div>
+                                <div className="mt-3 flex justify-center gap-2 text-xs">
+                                    <span className={`flex items-center gap-1 font-semibold ${
+                                        charts.repairRate >= (charts.previousRepairRate ?? 0) ? 'text-emerald-600' : 'text-rose-600'
+                                    }`}>
+                                        {charts.repairRate >= (charts.previousRepairRate ?? 0) ? '↑' : '↓'}{Math.abs(charts.repairRate - (charts.previousRepairRate ?? 0)).toFixed(1)}pp
+                                    </span>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="relative mx-auto h-44 w-56">
+                                <Doughnut
+                                    data={halfGaugeData(charts.repairRate, '#3b82f6')}
+                                    options={halfGaugeOptions}
+                                />
+                                <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-2xl font-bold text-slate-900">
+                                    {charts.repairRate}%
+                                </div>
+                            </div>
+                        )}
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-3 text-center text-sm font-medium text-slate-800">
                             线上问题新引入率（占比）
                         </p>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div>
-                                <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
-                                <div className="relative mx-auto h-36 w-40">
-                                    <Doughnut
-                                        data={halfGaugeData(
-                                            Math.min(100, charts.newIntroPercent),
-                                            '#fb7185',
-                                        )}
-                                        options={halfGaugeOptions}
-                                    />
-                                    <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
-                                        {charts.newIntroPercent}%
+                        {compare && charts.previousNewIntroPercent !== null && charts.previousNewIntroPercent !== undefined ? (
+                            <>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
+                                        <div className="relative mx-auto h-36 w-40">
+                                            <Doughnut
+                                                data={halfGaugeData(
+                                                    Math.min(100, charts.newIntroPercent),
+                                                    '#fb7185',
+                                                )}
+                                                options={halfGaugeOptions}
+                                            />
+                                            <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
+                                                {charts.newIntroPercent}%
+                                            </div>
+                                        </div>
                                     </div>
-                                </div>
-                            </div>
-                            {charts.previousNewIntroPercent !== null && charts.previousNewIntroPercent !== undefined ? (
-                                <div>
-                                    <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
-                                    <div className="relative mx-auto h-36 w-40">
-                                        <Doughnut
-                                            data={halfGaugeData(
-                                                Math.min(100, charts.previousNewIntroPercent),
-                                                '#fb7185',
-                                            )}
-                                            options={halfGaugeOptions}
-                                        />
-                                        <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
-                                            {charts.previousNewIntroPercent}%
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
+                                        <div className="relative mx-auto h-36 w-40">
+                                            <Doughnut
+                                                data={halfGaugeData(
+                                                    Math.min(100, charts.previousNewIntroPercent),
+                                                    '#fb7185',
+                                                )}
+                                                options={halfGaugeOptions}
+                                            />
+                                            <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-xl font-bold text-slate-900">
+                                                {charts.previousNewIntroPercent}%
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
-                            ) : (
-                                <div className="flex items-center justify-center text-xs text-slate-400">无对比数据</div>
-                            )}
-                        </div>
-                        <div className="mt-3 flex justify-center gap-2 text-xs">
-                            <span className={`flex items-center gap-1 font-semibold ${
-                                charts.newIntroPercent <= (charts.previousNewIntroPercent ?? 100) ? 'text-emerald-600' : 'text-rose-600'
-                            }`}>
-                                {charts.newIntroPercent <= (charts.previousNewIntroPercent ?? 100) ? '↓' : '↑'}{Math.abs(charts.newIntroPercent - (charts.previousNewIntroPercent ?? 0)).toFixed(1)}pp
-                            </span>
-                        </div>
+                                <div className="mt-3 flex justify-center gap-2 text-xs">
+                                    <span className={`flex items-center gap-1 font-semibold ${
+                                        charts.newIntroPercent <= (charts.previousNewIntroPercent ?? 100) ? 'text-emerald-600' : 'text-rose-600'
+                                    }`}>
+                                        {charts.newIntroPercent <= (charts.previousNewIntroPercent ?? 100) ? '↓' : '↑'}{Math.abs(charts.newIntroPercent - (charts.previousNewIntroPercent ?? 0)).toFixed(1)}pp
+                                    </span>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="relative mx-auto h-44 w-56">
+                                <Doughnut
+                                    data={halfGaugeData(
+                                        Math.min(100, charts.newIntroPercent),
+                                        '#fb7185',
+                                    )}
+                                    options={halfGaugeOptions}
+                                />
+                                <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-2 text-2xl font-bold text-slate-900">
+                                    {charts.newIntroPercent}%
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
 
@@ -564,43 +688,36 @@ export function QualityAnalysisClient() {
                         <p className="mb-2 text-sm font-medium text-slate-800">
                             线上问题优先级（不含已拒绝 & 不解决）
                         </p>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div>
-                                <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
-                                <div className="mx-auto h-48">
-                                    <Pie 
-                                        data={pieData} 
-                                        options={{ 
-                                            maintainAspectRatio: false, 
-                                            plugins: { 
-                                                legend: { display: false },
-                                                // @ts-ignore - datalabels plugin
-                                                datalabels: {
-                                                    display: true,
-                                                    color: '#1e293b',
-                                                    font: { weight: 'bold', size: 11 },
-                                                    formatter: (value: number, context: any) => {
-                                                        const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
-                                                        const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
-                                                        return percent + '%';
-                                                    },
-                                                    anchor: 'center',
-                                                    align: 'center',
-                                                }
-                                            } 
-                                        }} 
-                                    />
-                                </div>
-                            </div>
-                            {charts.previousPriorityPie && charts.previousPriorityPie.length > 0 ? (() => {
-                                const prevPieData = {
-                                    labels: charts.previousPriorityPie.map((s) => s.label),
-                                    datasets: [{
-                                        data: charts.previousPriorityPie.map((s) => s.count),
-                                        backgroundColor: ['#fb923c', '#7dd3fc', '#f87171', '#86efac'],
-                                    }],
-                                };
-                                return (
+                        {compare && charts.previousPriorityPie && charts.previousPriorityPie.length > 0 ? (
+                            <>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
+                                        <div className="mx-auto h-48">
+                                            <Pie 
+                                                data={pieData} 
+                                                options={{ 
+                                                    maintainAspectRatio: false, 
+                                                    plugins: { 
+                                                        legend: { display: false },
+                                                        // @ts-ignore - datalabels plugin
+                                                        datalabels: {
+                                                            display: true,
+                                                            color: '#1e293b',
+                                                            font: { weight: 'bold', size: 11 },
+                                                            formatter: (value: number, context: any) => {
+                                                                const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                                const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                                return percent + '%';
+                                                            },
+                                                            anchor: 'center',
+                                                            align: 'center',
+                                                        }
+                                                    } 
+                                                }} 
+                                            />
+                                        </div>
+                                    </div>
                                     <div>
                                         <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
                                         <div className="mx-auto h-48">
@@ -628,25 +745,49 @@ export function QualityAnalysisClient() {
                                             />
                                         </div>
                                     </div>
-                                );
-                            })() : (
-                                <div className="flex items-center justify-center text-xs text-slate-400">无对比数据</div>
-                            )}
-                        </div>
-                        <div className="mt-3 flex justify-center gap-4 text-xs">
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#fb923c]"></span> P0
-                            </span>
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#7dd3fc]"></span> P1
-                            </span>
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#f87171]"></span> P2
-                            </span>
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#86efac]"></span> P3/P4
-                            </span>
-                        </div>
+                                </div>
+                                <div className="mt-3 flex justify-center gap-4 text-xs">
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#fb923c]"></span> P0
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#7dd3fc]"></span> P1
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#f87171]"></span> P2
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#86efac]"></span> P3/P4
+                                    </span>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="mx-auto h-64 max-w-sm">
+                                <Pie 
+                                    data={pieData} 
+                                    options={{ 
+                                        maintainAspectRatio: false, 
+                                        plugins: { 
+                                            legend: { position: 'right' },
+                                            // @ts-ignore - datalabels plugin
+                                            datalabels: {
+                                                display: true,
+                                                color: '#1e293b',
+                                                font: { weight: 'bold', size: 13 },
+                                                formatter: (value: number, context: any) => {
+                                                    const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                    const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                    return percent + '%';
+                                                },
+                                                anchor: 'end',
+                                                align: 'start',
+                                                offset: 8,
+                                            }
+                                        } 
+                                    }} 
+                                />
+                            </div>
+                        )}
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-2 text-sm font-medium text-slate-800">平台线上 bug 分布</p>
@@ -688,43 +829,36 @@ export function QualityAnalysisClient() {
                 <div className="grid gap-6 lg:grid-cols-2">
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p className="mb-2 text-sm font-medium text-slate-800">问题分类分布</p>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div>
-                                <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
-                                <div className="mx-auto h-48">
-                                    <Pie 
-                                        data={problemCategoryData} 
-                                        options={{ 
-                                            maintainAspectRatio: false, 
-                                            plugins: { 
-                                                legend: { display: false },
-                                                // @ts-ignore - datalabels plugin
-                                                datalabels: {
-                                                    display: true,
-                                                    color: '#1e293b',
-                                                    font: { weight: 'bold', size: 11 },
-                                                    formatter: (value: number, context: any) => {
-                                                        const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
-                                                        const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
-                                                        return percent + '%';
-                                                    },
-                                                    anchor: 'center',
-                                                    align: 'center',
-                                                }
-                                            } 
-                                        }} 
-                                    />
-                                </div>
-                            </div>
-                            {charts.previousProblemCategoryPie && charts.previousProblemCategoryPie.length > 0 ? (() => {
-                                const prevProblemCategoryData = {
-                                    labels: charts.previousProblemCategoryPie.map((s) => s.label),
-                                    datasets: [{
-                                        data: charts.previousProblemCategoryPie.map((s) => s.count),
-                                        backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa', '#f472b6', '#9ca3af'],
-                                    }],
-                                };
-                                return (
+                        {compare && charts.previousProblemCategoryPie && charts.previousProblemCategoryPie.length > 0 ? (
+                            <>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
+                                        <div className="mx-auto h-48">
+                                            <Pie 
+                                                data={problemCategoryData} 
+                                                options={{ 
+                                                    maintainAspectRatio: false, 
+                                                    plugins: { 
+                                                        legend: { display: false },
+                                                        // @ts-ignore - datalabels plugin
+                                                        datalabels: {
+                                                            display: true,
+                                                            color: '#1e293b',
+                                                            font: { weight: 'bold', size: 11 },
+                                                            formatter: (value: number, context: any) => {
+                                                                const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                                const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                                return percent + '%';
+                                                            },
+                                                            anchor: 'center',
+                                                            align: 'center',
+                                                        }
+                                                    } 
+                                                }} 
+                                            />
+                                        </div>
+                                    </div>
                                     <div>
                                         <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
                                         <div className="mx-auto h-48">
@@ -752,62 +886,79 @@ export function QualityAnalysisClient() {
                                             />
                                         </div>
                                     </div>
-                                );
-                            })() : (
-                                <div className="flex items-center justify-center text-xs text-slate-400">无对比数据</div>
-                            )}
-                        </div>
-                        <div className="mt-3 flex justify-center gap-4 text-xs">
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#f87171]"></span> 代码缺陷
-                            </span>
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#fbbf24]"></span> 功能缺陷
-                            </span>
-                            <span className="flex items-center gap-1">
-                                <span className="h-3 w-3 rounded-full bg-[#34d399]"></span> 性能问题
-                            </span>
-                        </div>
+                                </div>
+                                <div className="mt-3 flex justify-center gap-4 text-xs">
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#f87171]"></span> 代码缺陷
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#fbbf24]"></span> 功能缺陷
+                                    </span>
+                                    <span className="flex items-center gap-1">
+                                        <span className="h-3 w-3 rounded-full bg-[#34d399]"></span> 性能问题
+                                    </span>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="mx-auto h-64 max-w-sm">
+                                <Pie 
+                                    data={problemCategoryData} 
+                                    options={{ 
+                                        maintainAspectRatio: false, 
+                                        plugins: { 
+                                            legend: { position: 'right' },
+                                            // @ts-ignore - datalabels plugin
+                                            datalabels: {
+                                                display: true,
+                                                color: '#1e293b',
+                                                font: { weight: 'bold', size: 12 },
+                                                formatter: (value: number, context: any) => {
+                                                    const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                    const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                    return percent + '%';
+                                                },
+                                                anchor: 'end',
+                                                align: 'start',
+                                                offset: 8,
+                                            }
+                                        } 
+                                    }} 
+                                />
+                            </div>
+                        )}
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p className="mb-2 text-sm font-medium text-slate-800">缺陷类别分布</p>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div>
-                                <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
-                                <div className="mx-auto h-48">
-                                    <Pie 
-                                        data={defectTypeData} 
-                                        options={{ 
-                                            maintainAspectRatio: false, 
-                                            plugins: { 
-                                                legend: { display: false },
-                                                // @ts-ignore - datalabels plugin
-                                                datalabels: {
-                                                    display: true,
-                                                    color: '#1e293b',
-                                                    font: { weight: 'bold', size: 11 },
-                                                    formatter: (value: number, context: any) => {
-                                                        const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
-                                                        const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
-                                                        return percent + '%';
-                                                    },
-                                                    anchor: 'center',
-                                                    align: 'center',
-                                                }
-                                            } 
-                                        }} 
-                                    />
-                                </div>
-                            </div>
-                            {charts.previousDefectTypePie && charts.previousDefectTypePie.length > 0 ? (() => {
-                                const prevDefectTypeData = {
-                                    labels: charts.previousDefectTypePie.map((s) => s.label),
-                                    datasets: [{
-                                        data: charts.previousDefectTypePie.map((s) => s.count),
-                                        backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#a78bfa', '#f472b6', '#9ca3af', '#fb923c', '#2dd4bf', '#c084fc'],
-                                    }],
-                                };
-                                return (
+                        {compare && charts.previousDefectTypePie && charts.previousDefectTypePie.length > 0 ? (
+                            <>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="mb-2 text-center text-xs text-slate-600">本期 ({data.periodLabel})</p>
+                                        <div className="mx-auto h-48">
+                                            <Pie 
+                                                data={defectTypeData} 
+                                                options={{ 
+                                                    maintainAspectRatio: false, 
+                                                    plugins: { 
+                                                        legend: { display: false },
+                                                        // @ts-ignore - datalabels plugin
+                                                        datalabels: {
+                                                            display: true,
+                                                            color: '#1e293b',
+                                                            font: { weight: 'bold', size: 11 },
+                                                            formatter: (value: number, context: any) => {
+                                                                const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                                const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                                return percent + '%';
+                                                            },
+                                                            anchor: 'center',
+                                                            align: 'center',
+                                                        }
+                                                    } 
+                                                }} 
+                                            />
+                                        </div>
+                                    </div>
                                     <div>
                                         <p className="mb-2 text-center text-xs text-slate-600">对比期 ({data.compareLabel})</p>
                                         <div className="mx-auto h-48">
@@ -835,11 +986,35 @@ export function QualityAnalysisClient() {
                                             />
                                         </div>
                                     </div>
-                                );
-                            })() : (
-                                <div className="flex items-center justify-center text-xs text-slate-400">无对比数据</div>
-                            )}
-                        </div>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="mx-auto h-64 max-w-sm">
+                                <Pie 
+                                    data={defectTypeData} 
+                                    options={{ 
+                                        maintainAspectRatio: false, 
+                                        plugins: { 
+                                            legend: { position: 'right' },
+                                            // @ts-ignore - datalabels plugin
+                                            datalabels: {
+                                                display: true,
+                                                color: '#1e293b',
+                                                font: { weight: 'bold', size: 12 },
+                                                formatter: (value: number, context: any) => {
+                                                    const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0);
+                                                    const percent = total > 0 ? ((value / total) * 100).toFixed(1) : '0';
+                                                    return percent + '%';
+                                                },
+                                                anchor: 'end',
+                                                align: 'start',
+                                                offset: 8,
+                                            }
+                                        } 
+                                    }} 
+                                />
+                            </div>
+                        )}
                     </div>
                 </div>
 
