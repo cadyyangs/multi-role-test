@@ -3,8 +3,8 @@ import './globals.css';
 import Link from 'next/link';
 
 export const metadata: Metadata = {
-  title: '智能测试管理',
-  description: '智能测试管理',
+  title: 'QA 工作室',
+  description: 'QA 工作室',
 };
 
 const navItems = [
@@ -14,7 +14,7 @@ const navItems = [
   { href: '/test-cases', label: 'AI 用例' },
   { href: '/test-runs', label: 'AI-test' },
   { href: '/test-trends', label: '趋势分析' },
-  { href: '/defect-analysis', label: '缺陷分析' },
+  { href: '/quality-analysis', label: '质量分析' },
   { href: '/problem-scenarios', label: '问题 SOP' },
   { href: '/service-agent', label: '智能排查' },
   { href: '/troubleshoot-tools', label: '排查工具' },
@@ -49,7 +49,7 @@ export default function RootLayout({
                   />
                 </svg>
               </span>
-              <span className="text-sm font-semibold">智能测试管理</span>
+              <span className="text-sm font-semibold">QA 工作室</span>
             </Link>
             <nav className="hidden items-baseline gap-1 md:flex md:overflow-x-auto">
               {navItems.map((item) => (

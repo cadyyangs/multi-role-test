@@ -1,4 +1,4 @@
-// 智能测试管理 - 平台知识库、测试用例、问题 SOP、智能排查、自动化回归
+// QA 工作室 - 平台知识库、测试用例、问题 SOP、智能排查、自动化回归
 
 generator client {
     provider = "prisma-client-js"

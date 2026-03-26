@@ -1,0 +1,14 @@
+import { QualityAnalysisClient } from './QualityAnalysisClient';
+
+export const metadata = {
+    title: '质量分析 | 智能测试管理',
+    description: 'PingCode 缺陷与质量指标：季度 / 半年 / 年度与同比',
+};
+
+export default function QualityAnalysisPage() {
+    return (
+        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+            <QualityAnalysisClient />
+        </div>
+    );
+}
