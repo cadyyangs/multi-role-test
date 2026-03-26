@@ -49,7 +49,7 @@ export default function RootLayout({
                   />
                 </svg>
               </span>
-              <span className="text-sm font-semibold">智能测试管理</span>
+              <span className="text-sm font-semibold">QA 工作室</span>
             </Link>
             <nav className="hidden items-baseline gap-1 md:flex md:overflow-x-auto">
               {navItems.map((item) => (
@@ -72,6 +72,4 @@ export default function RootLayout({
       </body>
     </html>
   );
-}
- );
 }
