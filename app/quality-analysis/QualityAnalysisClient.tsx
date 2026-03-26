@@ -352,30 +352,32 @@ export function QualityAnalysisClient() {
                 </div>
                 <div>
                     <h2 className="mb-2 text-lg font-semibold text-slate-900">{data.p1PlusBugs.title}</h2>
-                    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-                        <table className="min-w-[900px] w-full text-sm">
-                            <thead>
-                                <tr className="border-b border-slate-200 bg-slate-50 text-left">
-                                    <th className="px-3 py-2 font-semibold">序号</th>
-                                    <th className="px-3 py-2 font-semibold">优先级</th>
-                                    <th className="px-3 py-2 font-semibold">平台</th>
-                                    <th className="px-3 py-2 font-semibold">问题描述</th>
-                                    <th className="px-3 py-2 font-semibold">产生原因 & 防患未然</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {data.p1PlusBugs.rows.map((r) => (
-                                    <tr key={r.index} className="border-b border-slate-100">
-                                        <td className="px-3 py-2 tabular-nums">{r.index}</td>
-                                        <td className="px-3 py-2">{r.priority}</td>
-                                        <td className="px-3 py-2">{r.platform}</td>
-                                        <td className="px-3 py-2 text-slate-700">{r.description}</td>
-                                        <td className="px-3 py-2 text-slate-600">{r.rootCause}</td>
+                    {data.p1PlusBugs.rows.length > 0 && (
+                        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+                            <table className="min-w-[900px] w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-slate-200 bg-slate-50 text-left">
+                                        <th className="px-3 py-2 font-semibold">序号</th>
+                                        <th className="px-3 py-2 font-semibold">优先级</th>
+                                        <th className="px-3 py-2 font-semibold">平台</th>
+                                        <th className="px-3 py-2 font-semibold">问题描述</th>
+                                        <th className="px-3 py-2 font-semibold">产生原因 & 防患未然</th>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
+                                </thead>
+                                <tbody>
+                                    {data.p1PlusBugs.rows.map((r) => (
+                                        <tr key={r.index} className="border-b border-slate-100">
+                                            <td className="px-3 py-2 tabular-nums">{r.index}</td>
+                                            <td className="px-3 py-2">{r.priority}</td>
+                                            <td className="px-3 py-2">{r.platform}</td>
+                                            <td className="px-3 py-2 text-slate-700">{r.description}</td>
+                                            <td className="px-3 py-2 text-slate-600">{r.rootCause}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
                 </div>
             </section>
 
@@ -780,6 +782,11 @@ function IncidentTable({
     rows: { time: string; description: string; detail: string }[];
     detailHeader: string;
 }) {
+    // 无数据时不展示表头
+    if (!rows || rows.length === 0) {
+        return null;
+    }
+    
     return (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
             <table className="min-w-[720px] w-full text-sm">
