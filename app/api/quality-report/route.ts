@@ -780,12 +780,12 @@ function getP1PlusBugs(items: any[]) {
     
     return {
         title: `P1 级及以上 Bug：${p1Plus.length} 个`,
-        rows: p1Plus.map(r => ({
-            id: r.id,
-            title: r.title,
-            priority: r.priority,
-            state: r.stateName,
-            assignee: r.assignee || '未分配'
+        rows: p1Plus.map((r, index) => ({
+            index: index + 1,
+            priority: r.priority || 'P1',
+            platform: r.platform || '—',
+            description: r.title,
+            rootCause: r.rootCause || r.fixDescription || '待分析'
         }))
     };
 }
