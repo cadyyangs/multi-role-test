@@ -774,9 +774,23 @@ function calculateCharts(items: any[], previousItems: any[] = [], compare = fals
 }
 
 function getP1PlusBugs(items: any[]) {
-    const p1Plus = items.filter(i => 
-        i.priority && /P[01]/i.test(i.priority)
-    );
+    // 优先级 ID 配置（与指标计算保持一致）
+    // 5cb9466afda1ce4ca0090005 = 最高（P0）
+    // 5cb9466afda1ce4ca0090004 = 较高（P1）
+    const P1_PRIORITY_IDS = [
+        '5cb9466afda1ce4ca0090005',  // 最高
+        '5cb9466afda1ce4ca0090004',  // 较高
+    ];
+    
+    const isP1Priority = (i: any) => {
+        // 优先使用优先级 ID 匹配（更准确）
+        if (i.priorityId && P1_PRIORITY_IDS.includes(i.priorityId)) return true;
+        // 兼容：使用优先级名称匹配
+        if (i.priority && /P[01]|最高 | 较高/i.test(i.priority)) return true;
+        return false;
+    };
+    
+    const p1Plus = items.filter(isP1Priority);
     
     return {
         title: `P1 级及以上 Bug：${p1Plus.length} 个`,
