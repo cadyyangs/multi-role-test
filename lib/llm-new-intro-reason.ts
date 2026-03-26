@@ -45,6 +45,8 @@ export type NewIntroRowInput = {
     id: string;
     title: string;
     platform: string;
+    problemReason?: string;
+    fixDescription?: string;
 };
 
 /**
@@ -63,13 +65,21 @@ export async function analyzeIntroductionReasons(
         return Object.fromEntries(rows.map((r) => [r.id, fallbackNoKey]));
     }
 
-    const system = `你是电商/店铺类 SaaS 的质量分析助手。根据每条缺陷的 ID、标题、平台，用 1～2 句中文推断该问题**被引入的合理原因**（如：校验规则变更、前端布局/样式、接口超时、状态同步遗漏等）。
+    const system = `你是电商/店铺类 SaaS 的质量分析助手。根据每条缺陷的 ID、标题、平台、问题原因、修复描述，用 1～2 句中文推断该问题**被引入的合理原因**（如：校验规则变更、前端布局/样式、接口超时、状态同步遗漏等）。
+
+**优先使用问题原因和修复描述进行分析**：
+- 如果 problemReason（问题原因）有值，优先基于此分析
+- 如果 fixDescription（修复描述问题）有值，结合修复方式反推引入原因
+- 如果两者都为空，再根据标题和平台进行合理推断
+
 要求：只根据描述做合理推断，不要编造工单中不存在的细节；信息不足时写「信息不足，需结合代码或复盘确认」。`;
 
     const payload = rows.map((r) => ({
         id: r.id,
         title: r.title,
         platform: r.platform,
+        problemReason: r.problemReason || '',
+        fixDescription: r.fixDescription || '',
     }));
 
     const user = `请为下列每条缺陷给出 introductionReason（引入原因）。

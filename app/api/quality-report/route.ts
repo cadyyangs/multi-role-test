@@ -95,7 +95,7 @@ export async function GET(request: NextRequest) {
         const financialLosses = getFinancialLosses(currentItems);
         const newIntroBugsBase = getNewIntroBugs(currentItems);
         
-        // LLM 分析引入原因
+        // LLM 分析引入原因（优先使用 problemReason 和 fixDescription）
         const reasonMap =
             newIntroBugsBase.rows.length > 0
                 ? await analyzeIntroductionReasons(
@@ -103,6 +103,8 @@ export async function GET(request: NextRequest) {
                           id: r.id,
                           title: r.title,
                           platform: r.platform,
+                          problemReason: r.problemReason,
+                          fixDescription: r.fixDescription,
                       })),
                   )
                 : {};
@@ -445,7 +447,7 @@ function getCompareNote(current: number, prev: number, metricName: string, highe
  * - 越高越好的指标（如修复率）：优先看绝对值是否达标
  * - 越低越好的指标（如问题数）：优先看同比变化趋势
  */
-function getStatus(current: number, prev: number | null, threshold: number, higherIsBetter = false): string {
+function getStatus(current: number, prev: number | null, threshold: number, higherIsBetter = false): 'GREEN' | 'RED' | 'YELLOW' {
     if (higherIsBetter) {
         // 越高越好（如修复率）：优先看绝对值
         // 绝对值达标就是 GREEN，不达标再看趋势

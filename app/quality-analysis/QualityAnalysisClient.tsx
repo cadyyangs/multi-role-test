@@ -145,16 +145,60 @@ export function QualityAnalysisClient() {
         
         setExporting(true);
         try {
+            // 临时添加 PDF 优化样式
+            const style = document.createElement('style');
+            style.id = 'pdf-export-style';
+            style.textContent = `
+                .print-content {
+                    padding: 20px !important;
+                    background: #fff !important;
+                }
+                .print-content section {
+                    break-inside: avoid;
+                    page-break-inside: avoid;
+                    margin-bottom: 20px !important;
+                }
+                .print-content h2, .print-content h3 {
+                    page-break-after: avoid;
+                }
+                .print-content table {
+                    font-size: 10px !important;
+                    width: 100% !important;
+                }
+                .print-content th, .print-content td {
+                    padding: 4px 6px !important;
+                }
+                .print-content .chart-container {
+                    max-height: 280px !important;
+                }
+            `;
+            document.head.appendChild(style);
+            
             const opt = {
-                margin: 0.5,
+                margin: [0.4, 0.4, 0.4, 0.4],
                 filename: `质量分析报告-${data.periodLabel}.pdf`,
-                image: { type: 'jpeg', quality: 0.98 },
-                html2canvas: { scale: 2, useCORS: true },
-                jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' as const },
-                pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+                image: { type: 'jpeg', quality: 1 },
+                html2canvas: { 
+                    scale: 2, 
+                    useCORS: true,
+                    letterRendering: true,
+                    allowTaint: false,
+                    logging: false
+                },
+                jsPDF: { 
+                    unit: 'in', 
+                    format: 'a4', 
+                    orientation: 'portrait' as const,
+                    compress: true
+                },
+                pagebreak: { 
+                    mode: ['avoid-all', 'css', 'legacy'],
+                    before: 'section',
+                    after: 'section'
+                }
             };
             
-            // 临时移除导出按钮避免被截图
+            // 临时隐藏导出按钮
             const exportBtn = document.querySelector('[data-export-btn]');
             if (exportBtn) exportBtn.classList.add('hidden');
             
@@ -162,6 +206,9 @@ export function QualityAnalysisClient() {
             
             // 恢复按钮显示
             if (exportBtn) exportBtn.classList.remove('hidden');
+            
+            // 清理临时样式
+            document.getElementById('pdf-export-style')?.remove();
         } catch (e) {
             console.error('导出 PDF 失败:', e);
             alert('导出 PDF 失败，请重试');
@@ -283,7 +330,7 @@ export function QualityAnalysisClient() {
     return (
         <div className="space-y-8 pb-12">
             {/* 导出内容容器 */}
-            <div ref={contentRef} className="print-content">
+            <div ref={contentRef} className="print-content space-y-8 pb-12">
             <header className="flex flex-col gap-4 border-b border-slate-200 pb-6">
                 <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -436,7 +483,7 @@ export function QualityAnalysisClient() {
                             <thead>
                                 <tr className="border-b border-slate-200 bg-slate-50 text-left">
                                     <th className="px-3 py-2 font-semibold">平台</th>
-                                    <th className="px-3 py-2 font-semibold">共性问题</th>
+                                    <th className="px-3 py-2 font-semibold">问题工单</th>
                                     <th className="px-3 py-2 font-semibold">引入原因 (AI 分析)</th>
                                     <th className="px-3 py-2 font-semibold">防范未然 (AI 分析)</th>
                                 </tr>
@@ -478,7 +525,7 @@ export function QualityAnalysisClient() {
             <section className="space-y-4">
                 <h2 className="text-lg font-semibold text-slate-900">数据展示说明</h2>
                 <div className="grid gap-6 lg:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-2 text-center text-sm font-medium text-slate-800">
                             线上问题修复率
                         </p>
@@ -493,7 +540,7 @@ export function QualityAnalysisClient() {
                         </div>
 
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-2 text-center text-sm font-medium text-slate-800">
                             线上问题新引入率（占比）
                         </p>
@@ -514,7 +561,7 @@ export function QualityAnalysisClient() {
                 </div>
 
                 <div className="grid gap-6 lg:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-2 text-sm font-medium text-slate-800">
                             线上问题优先级（不含已拒绝 & 不解决）
                         </p>
@@ -545,7 +592,7 @@ export function QualityAnalysisClient() {
                         </div>
 
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                         <p className="mb-2 text-sm font-medium text-slate-800">平台线上 bug 分布</p>
                         <div className="mx-auto h-72 max-w-md">
                             <Radar
@@ -643,7 +690,7 @@ export function QualityAnalysisClient() {
                     </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm chart-container">
                     <p className="mb-2 text-sm font-medium text-slate-800">
                         线上问题月趋势（不含已拒绝 & 不解决）
                     </p>

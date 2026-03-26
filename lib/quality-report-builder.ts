@@ -13,6 +13,7 @@ import type {
 import { classifyTitle } from './pingcode-workitems';
 import { getDemoQualityReport } from './quality-demo-data';
 import { monthKeysInRange } from './quality-period';
+import { analyzeIntroductionReasons } from './llm-new-intro-reason';
 
 /** Insight「有效反馈问题数」与 defect 工作项可分别提供 */
 export type InsightFeedbackCounts = {
