@@ -3,7 +3,8 @@
 /**
  * 质量分析：具体指标、资损/回滚/P1、图表；数据来自 /api/quality-report（PingCode 或演示）
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import html2pdf from 'html2pdf.js';
 import {
     Chart as ChartJS,
     RadialLinearScale,
@@ -104,6 +105,8 @@ export function QualityAnalysisClient() {
     const [data, setData] = useState<ApiResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loadProgress, setLoadProgress] = useState('');
+    const [exporting, setExporting] = useState(false);
+    const contentRef = useRef<HTMLDivElement>(null);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -135,6 +138,37 @@ export function QualityAnalysisClient() {
             setLoading(false);
         }
     }, [period, compare]);
+
+    // 导出 PDF
+    const exportPDF = useCallback(async () => {
+        if (!contentRef.current || !data) return;
+        
+        setExporting(true);
+        try {
+            const opt = {
+                margin: 0.5,
+                filename: `质量分析报告-${data.periodLabel}.pdf`,
+                image: { type: 'jpeg', quality: 0.98 },
+                html2canvas: { scale: 2, useCORS: true },
+                jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' as const },
+                pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+            };
+            
+            // 临时移除导出按钮避免被截图
+            const exportBtn = document.querySelector('[data-export-btn]');
+            if (exportBtn) exportBtn.classList.add('hidden');
+            
+            await html2pdf().set(opt).from(contentRef.current).save();
+            
+            // 恢复按钮显示
+            if (exportBtn) exportBtn.classList.remove('hidden');
+        } catch (e) {
+            console.error('导出 PDF 失败:', e);
+            alert('导出 PDF 失败，请重试');
+        } finally {
+            setExporting(false);
+        }
+    }, [data]);
 
     // 只在首次渲染时加载默认数据（2026 年）
     useEffect(() => {
@@ -248,6 +282,8 @@ export function QualityAnalysisClient() {
 
     return (
         <div className="space-y-8 pb-12">
+            {/* 导出内容容器 */}
+            <div ref={contentRef} className="print-content">
             <header className="flex flex-col gap-4 border-b border-slate-200 pb-6">
                 <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -287,6 +323,15 @@ export function QualityAnalysisClient() {
                         className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700"
                     >
                         刷新
+                    </button>
+                    <button
+                        type="button"
+                        data-export-btn
+                        onClick={exportPDF}
+                        disabled={exporting}
+                        className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                        {exporting ? '导出中...' : '📄 导出 PDF'}
                     </button>
                 </div>
             </header>
@@ -771,6 +816,7 @@ export function QualityAnalysisClient() {
                     </div>
                 </section>
             )}
+            </div>
         </div>
     );
 }
