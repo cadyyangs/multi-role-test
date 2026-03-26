@@ -813,7 +813,12 @@ function getRollbacks(items: any[]) {
         summary: rollbacks.length > 0 ? `${rollbacks.length} 次回滚` : '无数据',
         rows: rollbacks.map(r => ({
             time: formatTime(r.createdAt),
-            description: r.title,
+            id: r.id,
+            title: r.title,
+            url: r.url,
+            priority: r.priority || '—',
+            state: r.stateName || '—',
+            platform: r.platform || '—',
             detail: r.rootCause || r.fixDescription || '待分析'
         }))
     };
@@ -828,7 +833,12 @@ function getFinancialLosses(items: any[]) {
         summary: financial.length > 0 ? `${financial.length} 起资损` : '无数据',
         rows: financial.map(r => ({
             time: formatTime(r.createdAt),
-            description: r.title,
+            id: r.id,
+            title: r.title,
+            url: r.url,
+            priority: r.priority || '—',
+            state: r.stateName || '—',
+            platform: r.platform || '—',
             detail: r.compensation || r.rootCause || '待处理'
         }))
     };

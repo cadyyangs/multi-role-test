@@ -1221,7 +1221,16 @@ function IncidentTable({
     rows,
     detailHeader,
 }: {
-    rows: { time: string; description: string; detail: string }[];
+    rows: { 
+        time: string; 
+        id: string; 
+        title: string; 
+        url: string;
+        priority: string;
+        state: string;
+        platform: string;
+        detail: string;
+    }[];
     detailHeader: string;
 }) {
     // 无数据时不展示表头
@@ -1231,19 +1240,31 @@ function IncidentTable({
     
     return (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-            <table className="min-w-[720px] w-full text-sm">
+            <table className="min-w-[900px] w-full text-sm">
                 <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-left">
                         <th className="px-3 py-2 font-semibold">时间</th>
-                        <th className="px-3 py-2 font-semibold">问题描述</th>
+                        <th className="px-3 py-2 font-semibold">问题工单</th>
                         <th className="px-3 py-2 font-semibold">{detailHeader}</th>
                     </tr>
                 </thead>
                 <tbody>
                     {rows.map((r, i) => (
-                        <tr key={i} className="border-b border-slate-100">
+                        <tr key={r.id || i} className="border-b border-slate-100">
                             <td className="whitespace-nowrap px-3 py-2 text-slate-700">{r.time}</td>
-                            <td className="px-3 py-2 text-slate-800">{r.description}</td>
+                            <td className="px-3 py-2 text-slate-800">
+                                <a
+                                    href={r.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-primary-600 hover:underline"
+                                >
+                                    {r.id} {r.title}
+                                </a>
+                                <p className="mt-1 text-xs text-slate-500">
+                                    优先级：{r.priority} · 状态：{r.state}
+                                </p>
+                            </td>
                             <td className="px-3 py-2 text-slate-600">{r.detail}</td>
                         </tr>
                     ))}
