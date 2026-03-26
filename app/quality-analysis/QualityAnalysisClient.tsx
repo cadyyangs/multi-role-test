@@ -204,7 +204,23 @@ export function QualityAnalysisClient() {
                 <div className="h-12 w-12 animate-spin rounded-full border-3 border-primary-500 border-t-transparent" />
                 <div className="text-center">
                     <p className="text-sm font-medium text-slate-700">{loadProgress}</p>
-                    <p className="mt-1 text-xs text-slate-500">首次加载约需 10-20 秒，后续自动使用缓存</p>
+                </div>
+            </div>
+        );
+    }
+    
+    // 无数据时显示提示
+    if (!data && !loading) {
+        return (
+            <div className="flex min-h-[40vh] flex-col items-center justify-center gap-4 p-8">
+                <div className="text-center">
+                    <p className="text-sm text-slate-600">{loadProgress || '暂无数据'}</p>
+                    <button
+                        onClick={() => load()}
+                        className="mt-4 rounded-lg bg-primary-600 px-6 py-2 text-sm font-medium text-white hover:bg-primary-700"
+                    >
+                        加载数据
+                    </button>
                 </div>
             </div>
         );
@@ -351,7 +367,7 @@ export function QualityAnalysisClient() {
                             value={period}
                             onChange={(e) => {
                                 setPeriod(e.target.value);
-                                // 切换周期时，优先展示缓存（如果有），然后后台刷新
+                                // 切换周期时，只展示缓存（如果有），不自动刷新
                                 const newPeriod = e.target.value;
                                 const cached = sessionStorage.getItem(`quality-report-${newPeriod}-${compare}`);
                                 if (cached) {
@@ -360,14 +376,16 @@ export function QualityAnalysisClient() {
                                         setStaleData(parsed);
                                         setData(parsed);
                                         setCacheHit(true);
-                                        setLoadProgress('显示缓存数据，后台刷新中...');
-                                        setTimeout(() => load(false, false), 0);
+                                        setLoadProgress('显示缓存数据');
                                         return;
                                     } catch (e) {
                                         console.error('缓存解析失败:', e);
                                     }
                                 }
-                                setTimeout(() => load(), 0);
+                                // 无缓存时清空数据，等待用户手动刷新
+                                setData(null);
+                                setStaleData(null);
+                                setLoadProgress('请选择刷新按钮加载数据');
                             }}
                             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                         >
@@ -384,7 +402,7 @@ export function QualityAnalysisClient() {
                             checked={compare}
                             onChange={(e) => {
                                 setCompare(e.target.checked);
-                                // 切换对比时，优先展示缓存（如果有），然后后台刷新
+                                // 切换对比时，只展示缓存（如果有），不自动刷新
                                 const newCompare = e.target.checked;
                                 const cached = sessionStorage.getItem(`quality-report-${period}-${newCompare}`);
                                 if (cached) {
@@ -393,14 +411,16 @@ export function QualityAnalysisClient() {
                                         setStaleData(parsed);
                                         setData(parsed);
                                         setCacheHit(true);
-                                        setLoadProgress('显示缓存数据，后台刷新中...');
-                                        setTimeout(() => load(false, false), 0);
+                                        setLoadProgress('显示缓存数据');
                                         return;
                                     } catch (e) {
                                         console.error('缓存解析失败:', e);
                                     }
                                 }
-                                setTimeout(() => load(), 0);
+                                // 无缓存时清空数据，等待用户手动刷新
+                                setData(null);
+                                setStaleData(null);
+                                setLoadProgress('请选择刷新按钮加载数据');
                             }}
                             className="rounded border-slate-300"
                         />
