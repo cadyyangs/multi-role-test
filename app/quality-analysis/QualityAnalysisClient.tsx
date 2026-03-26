@@ -293,7 +293,7 @@ export function QualityAnalysisClient() {
 
             {/* 3.1 具体指标 */}
             <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-slate-900">具体指标</h2>
+                <h2 className="text-lg font-semibold text-slate-900">质量指标</h2>
                 <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
                     <table className="min-w-[800px] w-full text-sm">
                         <thead>
@@ -341,12 +341,12 @@ export function QualityAnalysisClient() {
             {/* 3.2 资损、回滚、P1 */}
             <section className="grid gap-8 lg:grid-cols-1">
                 <div>
-                    <h2 className="mb-2 text-lg font-semibold text-slate-900">资损状况</h2>
+                    <h2 className="mb-2 text-lg font-semibold text-slate-900">资损分析</h2>
                     <p className="mb-3 text-sm text-slate-600">{data.financialLosses.summary}</p>
                     <IncidentTable rows={data.financialLosses.rows} detailHeader="发生原因 & 赔偿情况" />
                 </div>
                 <div>
-                    <h2 className="mb-2 text-lg font-semibold text-slate-900">回滚状况</h2>
+                    <h2 className="mb-2 text-lg font-semibold text-slate-900">回滚分析</h2>
                     <p className="mb-3 text-sm text-slate-600">{data.rollbacks.summary}</p>
                     <IncidentTable rows={data.rollbacks.rows} detailHeader="引入原因 (AI 分析) & 防患未然" />
                 </div>
@@ -381,9 +381,9 @@ export function QualityAnalysisClient() {
                 </div>
             </section>
 
-            {/* 3.2 新引入 Bug 共性问题 */}
+            {/* 3.2 新引入 Bug 分析 */}
             <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-slate-900">新引入 Bug 共性问题</h2>
+                <h2 className="text-lg font-semibold text-slate-900">新引入 Bug 分析</h2>
                 <p className="text-sm text-slate-600">{data.newIntroBugs.summary}</p>
                 {data.newIntroBugs.rows.length > 0 ? (
                     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
