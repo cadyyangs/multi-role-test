@@ -1,0 +1,132 @@
+{
+  "timestamp": "2026-03-25T03:42:06.501Z",
+  "environment": "dev",
+  "platform": "jd-micro",
+  "tests": [
+    {
+      "id": "JD-PRICE-001: 页面加载测试",
+      "status": "PASSED",
+      "duration": "3065ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-002: 价格 tab 激活测试",
+      "status": "PASSED",
+      "duration": "31ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-003: 按照条件筛选修改按钮测试",
+      "status": "PASSED",
+      "duration": "4ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-004: 商品类目下拉框测试",
+      "status": "PASSED",
+      "duration": "9ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-005: 店内分类下拉框测试",
+      "status": "PASSED",
+      "duration": "5ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-006: 商品标题输入框测试",
+      "status": "PASSED",
+      "duration": "5ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-007: 商品 ID 输入框测试",
+      "status": "FAILED",
+      "duration": "3ms",
+      "error": "商品 ID 输入框未显示"
+    },
+    {
+      "id": "JD-PRICE-008: 商品货号输入框测试",
+      "status": "PASSED",
+      "duration": "4ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-009: 条形码输入框测试",
+      "status": "PASSED",
+      "duration": "5ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-010: 创建时间日期选择器测试",
+      "status": "PASSED",
+      "duration": "3ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-011: 品牌下拉框测试",
+      "status": "PASSED",
+      "duration": "4ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-012: 价格范围输入框测试",
+      "status": "PASSED",
+      "duration": "6ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-013: 库存范围输入框测试",
+      "status": "PASSED",
+      "duration": "6ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-014: 商品状态下拉框测试",
+      "status": "PASSED",
+      "duration": "3ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-015: 发货时效下拉框测试",
+      "status": "PASSED",
+      "duration": "2ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-016: 重置按钮测试",
+      "status": "FAILED",
+      "duration": "1ms",
+      "error": "locator.isVisible: Unexpected token \"=\" while parsing css selector \"button:has-text(\"重置\"), text=重置\". Did you mean to CSS.escape it?\nCall log:\n    - checking visibility of button:has-text(\"重置\"), text=重置 >> nth=0\n"
+    },
+    {
+      "id": "JD-PRICE-017: 计算数量按钮测试",
+      "status": "FAILED",
+      "duration": "0ms",
+      "error": "locator.isVisible: Unexpected token \"=\" while parsing css selector \"button:has-text(\"计算数量\"), text=计算数量\". Did you mean to CSS.escape it?\nCall log:\n    - checking visibility of button:has-text(\"计算数量\"), text=计算数量 >> nth=0\n"
+    },
+    {
+      "id": "JD-PRICE-018: 收起按钮测试",
+      "status": "PASSED",
+      "duration": "2ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-019: 剩余修改额度显示测试",
+      "status": "PASSED",
+      "duration": "2ms",
+      "error": null
+    },
+    {
+      "id": "JD-PRICE-020: 筛选项布局验证",
+      "status": "FAILED",
+      "duration": "2ms",
+      "error": "筛选项数量不足：0 < 10"
+    }
+  ],
+  "summary": {
+    "total": 20,
+    "passed": 16,
+    "failed": 4
+  }
+}

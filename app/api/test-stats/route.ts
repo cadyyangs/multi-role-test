@@ -60,9 +60,9 @@ export async function GET(request: NextRequest) {
     const successRuns = runs.filter(r => r.status === 'success').length;
     const failureRuns = runs.filter(r => r.status === 'failure').length;
     const avgPassRate = runs.length > 0
-      ? runs.reduce((sum, r) => sum + r.passRate, 0) / runs.length
+      ? runs.reduce((sum, r) => sum + (r.passRate || 0), 0) / runs.length
       : 0;
-    const avgDuration = runs.length > 0 && runs.every(r => r.durationMs)
+    const avgDuration = runs.length > 0
       ? runs.reduce((sum, r) => sum + (r.durationMs || 0), 0) / runs.length
       : 0;
     

@@ -144,8 +144,10 @@ export async function executePlaywrightTests(config: TestExecutionConfig): Promi
           value: `Bearer ${DEFAULT_BEARER_TOKEN}`,
           domain: new URL(platformConfig.baseUrl).hostname,
           path: '/',
+          expires: Math.floor(Date.now() / 1000) + 86400 * 365,
           httpOnly: true,
           secure: platformConfig.baseUrl.startsWith('https'),
+          sameSite: 'Lax' as const,
         }],
         origins: [],
       },
@@ -158,9 +160,11 @@ export async function executePlaywrightTests(config: TestExecutionConfig): Promi
     
     // 执行每个测试用例
     for (const testCaseKey of casesToRun) {
-      const testCase = TEST_CASES[testCaseKey as keyof typeof TEST_CASES];
-      if (!testCase) continue;
-      const result = await runSingleTest(page, testCase, platformConfig.baseUrl, config.runId);
+      const key = testCaseKey as keyof typeof TEST_CASES;
+      if (!TEST_CASES[key]) {
+        continue;
+      }
+      const result = await runSingleTest(page, key, platformConfig.baseUrl, config.runId);
       results.push(result);
       
       // 先创建或查找测试用例（满足外键约束）

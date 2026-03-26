@@ -68,9 +68,9 @@ const modules: {
         accent: { iconWrap: 'bg-sky-100 text-sky-700', glow: 'group-hover:shadow-sky-500/25' },
     },
     {
-        title: '缺陷分析',
-        desc: '线上 bug 分析、质量大盘',
-        href: '/defect-analysis',
+        title: '质量分析',
+        desc: 'PingCode 缺陷与质量指标，季度/年度与同比',
+        href: '/quality-analysis',
         icon: 'defect',
         accent: { iconWrap: 'bg-rose-100 text-rose-700', glow: 'group-hover:shadow-rose-500/20' },
     },
@@ -238,8 +238,8 @@ export default async function DashboardPage() {
         // 扫描 skill 目录失败时忽略
     }
 
-    /** 缺陷分析暂无独立数据模型，占位为 0；排查工具页固定 2 类能力（tbgr / CSV） */
-    const defectPlaceholder = 0;
+    /** 质量分析入口计数占位；排查工具页固定 2 类能力（tbgr / CSV） */
+    const qualityAnalysisPlaceholder = 0;
     const troubleshootToolsCount = 2;
 
     const counts = [
@@ -249,7 +249,7 @@ export default async function DashboardPage() {
         skillCount,
         testRunTotal,
         testRunsLast30Days,
-        defectPlaceholder,
+        qualityAnalysisPlaceholder,
         inAgentCount,
         troubleshootToolsCount,
     ];
@@ -268,7 +268,7 @@ export default async function DashboardPage() {
                 <div className="relative">
                     <p className="text-xs font-medium uppercase tracking-wider text-primary-600">Dashboard</p>
                     <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                        智能测试管理
+                        QA 工作室
                     </h1>
                     <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600">
                         集中管理知识库、AI 用例、回归与质量分析，一站式完成测试工作流。
