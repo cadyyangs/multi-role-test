@@ -11,14 +11,14 @@ import { generateQualitySummary } from '@/lib/llm-quality-summary';
 
 export const dynamic = 'force-dynamic';
 
-// 两级缓存：原始数据缓存（10 分钟）+ 完整报告缓存（5 分钟）
+// 三级缓存：原始数据缓存（30 分钟）+ 完整报告缓存（10 分钟）+ 内存缓存（1 小时）
 const rawCache = new Map<string, { data: any[]; timestamp: number }>();
 const reportCache = new Map<string, { data: any; timestamp: number }>();
-const RAW_CACHE_TTL = 10 * 60 * 1000; // 10 分钟
-const REPORT_CACHE_TTL = 5 * 60 * 1000; // 5 分钟
+const RAW_CACHE_TTL = 30 * 60 * 1000; // 30 分钟
+const REPORT_CACHE_TTL = 10 * 60 * 1000; // 10 分钟
 
 // 缓存版本号（用于强制失效）
-const CACHE_VERSION = 'v6-raw-cache';
+const CACHE_VERSION = 'v7-optimized';
 
 function getRawCacheKey(start: string, end: string): string {
     return `${CACHE_VERSION}-raw-${start}-${end}`;
@@ -165,9 +165,10 @@ export async function GET(request: NextRequest) {
         const financialLosses = getFinancialLosses(currentItems);
         const newIntroBugsBase = getNewIntroBugs(currentItems);
         
-        // LLM 分析引入原因和防范措施
-        const reasonMap = newIntroBugsBase.rows.length > 0
-            ? await analyzeIntroductionReasons(
+        // LLM 分析引入原因和防范措施（并行执行）
+        const llmStartTime = Date.now();
+        const reasonMapPromise = newIntroBugsBase.rows.length > 0
+            ? analyzeIntroductionReasons(
                   newIntroBugsBase.rows.map((r) => ({
                       id: r.id,
                       title: r.title,
@@ -176,12 +177,32 @@ export async function GET(request: NextRequest) {
                       fixDescription: r.fixDescription,
                   })),
               )
-            : {};
+            : Promise.resolve({});
         
-        // 调试：检查 reasonMap
-        console.log('[quality-report] reasonMap keys:', Object.keys(reasonMap).slice(0, 5));
-        console.log('[quality-report] newIntroBugsBase rows[0].id:', newIntroBugsBase.rows[0]?.id);
-        console.log('[quality-report] reasonMap[firstId]:', reasonMap[newIntroBugsBase.rows[0]?.id]);
+        // 生成 LLM 质量分析总结（并行执行）
+        const llmSummaryPromise = (async () => {
+            try {
+                console.log('[quality-report] 开始生成 LLM 总结...');
+                const summary = await generateQualitySummary({
+                    periodLabel: label,
+                    indicators,
+                    charts,
+                    p1PlusBugs,
+                    rollbacks,
+                    financialLosses,
+                    newIntroBugs: newIntroBugsBase, // 使用基础数据，不需要等待 reasonMap
+                });
+                console.log('[quality-report] LLM 总结生成完成');
+                return summary;
+            } catch (e) {
+                console.error('[quality-report] LLM 总结错误:', e);
+                return null;
+            }
+        })();
+        
+        // 等待原因分析完成
+        const reasonMap = await reasonMapPromise;
+        console.log('[quality-report] LLM 原因分析完成，keys:', Object.keys(reasonMap).length);
         
         // 有了原因后，再请求防范措施
         const preventionInput = newIntroBugsBase.rows
@@ -205,33 +226,11 @@ export async function GET(request: NextRequest) {
                 preventionMeasure: preventionMap[row.id] || '待分析',
             })),
         };
-
-        // 生成 LLM 质量分析总结
-        let llmSummary: any = null;
-        try {
-            console.log('[quality-report] 开始生成 LLM 总结...');
-            llmSummary = await generateQualitySummary({
-                periodLabel: label,
-                indicators,
-                charts,
-                p1PlusBugs,
-                rollbacks,
-                financialLosses,
-                newIntroBugs,
-            });
-            console.log('[quality-report] LLM 总结生成完成');
-        } catch (e) {
-            console.error('[quality-report] LLM 总结错误:', e);
-            // 出错时使用规则生成
-            llmSummary = {
-                keyFindings: [`本期共 ${indicators[0].currentValue} 个有效反馈问题`],
-                risks: [],
-                recommendations: [],
-                actionPlan: [],
-                overallScore: 75,
-                overallRating: '良好'
-            };
-        }
+        
+        // 等待 LLM 总结完成
+        const llmSummary = await llmSummaryPromise;
+        const llmDuration = Date.now() - llmStartTime;
+        console.log('[quality-report] LLM 总耗时:', llmDuration, 'ms');
 
         const reportData = {
             periodLabel: label,
