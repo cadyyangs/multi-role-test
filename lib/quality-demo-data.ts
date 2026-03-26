@@ -145,7 +145,8 @@ export function getDemoQualityReport(periodLabel: string, compareLabel: string):
                     url: 'https://pingcode.intra.gaoding.com/pjm/items/HLGISV-8718',
                     createdAt: '2025-02-26T10:00:00.000Z',
                     description: '【回滚 - 前端】「抖店」类目属性值回显异常',
-                    rootCause: '详见复盘文档',
+                    introductionReason:
+                        '前端类目组件对平台返回的空值处理不完整，与历史数据兼容逻辑遗漏（示例）。',
                 },
             ],
         },

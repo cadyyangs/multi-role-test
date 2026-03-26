@@ -930,9 +930,10 @@ function normalizeAgileWorkItems(
         const resolvedRe = resolvedStatePattern();
         const isResolved = Boolean(stateName && resolvedRe.test(stateName));
         
-        // 提取 properties 用于后续判断（保持数组格式）
-        const propsArray = Array.isArray(r.properties) ? r.properties : undefined;
+        // 提取 properties 用于后续判断（支持对象和数组两种格式）
         const props = r.properties as Record<string, any> | undefined;
+        const propsArray = Array.isArray(r.properties) ? r.properties : 
+                          (props ? Object.entries(props).map(([key, value]) => ({ field_name: key, name: key, value })) : undefined);
         
         // 调试：打印新引入问题的 properties
         if (props?.wentilaiyuan) {
@@ -952,29 +953,6 @@ function normalizeAgileWorkItems(
         let defectType: string | undefined;
         
         if (Array.isArray(propsArray)) {
-            // 调试：打印所有工单的 wentifenlei 和 bug_type 字段
-            const wentifenleiProp = propsArray.find((p: any) => p.field_name === 'wentifenlei' || p.name === '问题分类');
-            const bugTypeProp = propsArray.find((p: any) => p.field_name === 'bug_type' || p.name === '缺陷类别');
-            if (wentifenleiProp || bugTypeProp) {
-                console.log('[props-check] Item', _id);
-                if (wentifenleiProp) {
-                    console.log('  wentifenlei:', JSON.stringify({
-                        field_name: wentifenleiProp.field_name,
-                        name: wentifenleiProp.name,
-                        key: wentifenleiProp.key,
-                        value: Array.isArray(wentifenleiProp.value) ? wentifenleiProp.value[0] : wentifenleiProp.value
-                    }));
-                }
-                if (bugTypeProp) {
-                    console.log('  bug_type:', JSON.stringify({
-                        field_name: bugTypeProp.field_name,
-                        name: bugTypeProp.name,
-                        key: bugTypeProp.key,
-                        value: Array.isArray(bugTypeProp.value) ? bugTypeProp.value[0] : bugTypeProp.value
-                    }));
-                }
-            }
-            
             for (const p of propsArray) {
                 if (!p || typeof p !== 'object') continue;
                 const fieldName = String(p.field_name ?? '');

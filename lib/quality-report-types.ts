@@ -76,7 +76,27 @@ export interface NewIntroBugRow {
     url: string;
     createdAt: string;
     description: string;
-    rootCause: string;
+    /** LLM 根据标题与平台推断的缺陷引入原因 */
+    introductionReason: string;
+    /** 问题原因（从 PingCode properties.wentiyuanyin 提取） */
+    problemReason?: string;
+    /** 修复描述问题（从 PingCode properties.xiufumiaoshuwenti 提取） */
+    fixDescription?: string;
+}
+
+export interface QualityAnalysisSummary {
+    /** 核心发现问题（3-5 条） */
+    keyFindings: string[];
+    /** 风险识别（按高/中/低分级） */
+    risks: Array<{ level: '高' | '中' | '低'; description: string }>;
+    /** 改进建议（3-5 条可执行建议） */
+    recommendations: string[];
+    /** 行动计划（具体的下一步行动） */
+    actionPlan: Array<{ priority: 'P0' | 'P1' | 'P2'; action: string; owner?: string }>;
+    /** 综合评分（0-100） */
+    overallScore: number;
+    /** 综合评级 */
+    overallRating: '优秀' | '良好' | '一般' | '需改进';
 }
 
 export interface QualityReportPayload {
@@ -91,6 +111,8 @@ export interface QualityReportPayload {
     newIntroNote: string;
     charts: QualityChartsPayload;
     narrative: { title: string; summary: string; bullets: string[] };
+    /** LLM 生成的质量分析总结 */
+    llmSummary?: QualityAnalysisSummary;
 }
 
 /** PingCode 拉取后归一化的缺陷/工作项（字段名可按实际 API 映射） */
@@ -127,4 +149,8 @@ export interface PingCodeNormalizedItem {
     problemCategory?: string;
     /** 缺陷类别（bug_type） */
     defectType?: string;
+    /** 问题原因（wentiyuanyin） */
+    problemReason?: string;
+    /** 修复描述问题（xiufumiaoshuwenti） */
+    fixDescription?: string;
 }

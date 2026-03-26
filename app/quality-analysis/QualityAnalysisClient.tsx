@@ -19,7 +19,7 @@ import {
 } from 'chart.js';
 import { Line, Pie, Doughnut, Radar } from 'react-chartjs-2';
 import ChartDataLabels from 'chartjs-plugin-datalabels';
-import type { QualityReportPayload } from '@/lib/quality-report-types';
+import type { QualityReportPayload, QualityAnalysisSummary } from '@/lib/quality-report-types';
 
 // @ts-ignore - chartjs-plugin-datalabels types
 
@@ -348,7 +348,7 @@ export function QualityAnalysisClient() {
                 <div>
                     <h2 className="mb-2 text-lg font-semibold text-slate-900">回滚状况</h2>
                     <p className="mb-3 text-sm text-slate-600">{data.rollbacks.summary}</p>
-                    <IncidentTable rows={data.rollbacks.rows} detailHeader="引入原因 & 防患未然" />
+                    <IncidentTable rows={data.rollbacks.rows} detailHeader="引入原因 (AI 分析) & 防患未然" />
                 </div>
                 <div>
                     <h2 className="mb-2 text-lg font-semibold text-slate-900">{data.p1PlusBugs.title}</h2>
@@ -385,16 +385,17 @@ export function QualityAnalysisClient() {
                 <p className="text-sm text-slate-600">{data.newIntroBugs.summary}</p>
                 {data.newIntroBugs.rows.length > 0 ? (
                     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-                        <table className="min-w-[900px] w-full text-sm">
+                        <table className="min-w-[1100px] w-full text-sm">
                             <thead>
                                 <tr className="border-b border-slate-200 bg-slate-50 text-left">
                                     <th className="px-3 py-2 font-semibold">平台</th>
                                     <th className="px-3 py-2 font-semibold">共性问题</th>
+                                    <th className="px-3 py-2 font-semibold">引入原因 (AI 分析)</th>
                                     <th className="px-3 py-2 font-semibold">防患未然</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {data.newIntroBugs.rows.map((bug, idx) => (
+                                {data.newIntroBugs.rows.map((bug) => (
                                     <tr key={bug.id} className="border-b border-slate-100">
                                         <td className="px-3 py-2 text-slate-700">{bug.platform}</td>
                                         <td className="px-3 py-2 text-slate-800">
@@ -409,6 +410,9 @@ export function QualityAnalysisClient() {
                                             <p className="mt-1 text-xs text-slate-500">
                                                 优先级：{bug.priority} · 状态：{bug.state}
                                             </p>
+                                        </td>
+                                        <td className="max-w-md px-3 py-2 text-slate-700">
+                                            {bug.introductionReason ?? '—'}
                                         </td>
                                         <td className="px-3 py-2 text-slate-600">待补充</td>
                                     </tr>
@@ -438,7 +442,7 @@ export function QualityAnalysisClient() {
                                 {charts.repairRate}%
                             </div>
                         </div>
-                        <p className="mt-2 text-center text-xs text-slate-600">{charts.chartNotes.repair}</p>
+
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p className="mb-2 text-center text-sm font-medium text-slate-800">
@@ -456,7 +460,7 @@ export function QualityAnalysisClient() {
                                 {charts.newIntroPercent}%
                             </div>
                         </div>
-                        <p className="mt-2 text-center text-xs text-slate-600">{charts.chartNotes.newIntro}</p>
+
                     </div>
                 </div>
 
@@ -490,7 +494,7 @@ export function QualityAnalysisClient() {
                                 }} 
                             />
                         </div>
-                        <p className="mt-2 text-xs text-slate-600">{charts.chartNotes.priority}</p>
+
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p className="mb-2 text-sm font-medium text-slate-800">平台线上 bug 分布</p>
@@ -525,7 +529,7 @@ export function QualityAnalysisClient() {
                                 }}
                             />
                         </div>
-                        <p className="mt-2 text-xs text-slate-600">{charts.chartNotes.platform}</p>
+
                     </div>
                 </div>
 
@@ -557,7 +561,7 @@ export function QualityAnalysisClient() {
                                 }} 
                             />
                         </div>
-                        <p className="mt-2 text-xs text-slate-600">{charts.chartNotes.problemCategory}</p>
+
                     </div>
                     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p className="mb-2 text-sm font-medium text-slate-800">缺陷类别分布</p>
@@ -586,7 +590,7 @@ export function QualityAnalysisClient() {
                                 }} 
                             />
                         </div>
-                        <p className="mt-2 text-xs text-slate-600">{charts.chartNotes.defectType}</p>
+
                     </div>
                 </div>
 
@@ -620,7 +624,7 @@ export function QualityAnalysisClient() {
                             }}
                         />
                     </div>
-                    <p className="mt-2 text-xs text-slate-600">{charts.chartNotes.trend}</p>
+
                 </div>
             </section>
 
@@ -633,6 +637,138 @@ export function QualityAnalysisClient() {
                     ))}
                 </ul>
             </section>
+
+            {/* LLM 智能分析总结 */}
+            {data.llmSummary && (
+                <section className="space-y-6">
+                    <div className="flex items-center justify-between">
+                        <h2 className="text-lg font-semibold text-slate-900">🤖 AI 智能分析总结</h2>
+                        <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2 rounded-lg bg-slate-100 px-3 py-1.5">
+                                <span className="text-xs text-slate-600">综合评分</span>
+                                <span className={`text-lg font-bold ${
+                                    data.llmSummary.overallScore >= 90 ? 'text-emerald-600' :
+                                    data.llmSummary.overallScore >= 75 ? 'text-blue-600' :
+                                    data.llmSummary.overallScore >= 60 ? 'text-amber-600' : 'text-rose-600'
+                                }`}>
+                                    {data.llmSummary.overallScore}
+                                </span>
+                            </div>
+                            <span className={`rounded-md px-2.5 py-1 text-sm font-semibold ${
+                                data.llmSummary.overallRating === '优秀' ? 'bg-emerald-100 text-emerald-800' :
+                                data.llmSummary.overallRating === '良好' ? 'bg-blue-100 text-blue-800' :
+                                data.llmSummary.overallRating === '一般' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
+                            }`}>
+                                {data.llmSummary.overallRating}
+                            </span>
+                        </div>
+                    </div>
+
+                    {/* 核心发现问题 */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-slate-900">
+                            <svg className="h-5 w-5 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+                            </svg>
+                            核心发现问题
+                        </h3>
+                        <ul className="space-y-2">
+                            {data.llmSummary.keyFindings.map((finding, i) => (
+                                <li key={i} className="flex items-start gap-2 text-sm text-slate-700">
+                                    <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">
+                                        {i + 1}
+                                    </span>
+                                    <span>{finding}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+
+                    {/* 风险识别 */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-slate-900">
+                            <svg className="h-5 w-5 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                            </svg>
+                            风险识别
+                        </h3>
+                        <div className="space-y-2">
+                            {data.llmSummary.risks.map((risk, i) => (
+                                <div
+                                    key={i}
+                                    className={`flex items-start gap-3 rounded-lg border p-3 ${
+                                        risk.level === '高' ? 'border-rose-200 bg-rose-50' :
+                                        risk.level === '中' ? 'border-amber-200 bg-amber-50' : 'border-blue-200 bg-blue-50'
+                                    }`}
+                                >
+                                    <span className={`shrink-0 rounded px-2 py-0.5 text-xs font-semibold ${
+                                        risk.level === '高' ? 'bg-rose-200 text-rose-800' :
+                                        risk.level === '中' ? 'bg-amber-200 text-amber-800' : 'bg-blue-200 text-blue-800'
+                                    }`}>
+                                        {risk.level}风险
+                                    </span>
+                                    <span className="text-sm text-slate-700">{risk.description}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* 改进建议 */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-slate-900">
+                            <svg className="h-5 w-5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+                            </svg>
+                            改进建议
+                        </h3>
+                        <ul className="space-y-2">
+                            {data.llmSummary.recommendations.map((rec, i) => (
+                                <li key={i} className="flex items-start gap-2 text-sm text-slate-700">
+                                    <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-700">
+                                        {String.fromCharCode(65 + i)}
+                                    </span>
+                                    <span>{rec}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+
+                    {/* 行动计划 */}
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-slate-900">
+                            <svg className="h-5 w-5 text-violet-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+                            </svg>
+                            行动计划
+                        </h3>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="border-b border-slate-200 bg-slate-50 text-left">
+                                        <th className="px-3 py-2 font-semibold text-slate-700">优先级</th>
+                                        <th className="px-3 py-2 font-semibold text-slate-700">行动项</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {data.llmSummary.actionPlan.map((action, i) => (
+                                        <tr key={i} className="border-b border-slate-100">
+                                            <td className="px-3 py-3">
+                                                <span className={`rounded px-2 py-1 text-xs font-semibold ${
+                                                    action.priority === 'P0' ? 'bg-rose-100 text-rose-800' :
+                                                    action.priority === 'P1' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'
+                                                }`}>
+                                                    {action.priority}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-3 text-slate-700">{action.action}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            )}
         </div>
     );
 }

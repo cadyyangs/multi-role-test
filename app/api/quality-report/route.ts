@@ -5,6 +5,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parsePeriodParam, periodToRange, previousPeriodRange } from '@/lib/quality-period';
 import { fetchPingCodeItemsForRange } from '@/lib/pingcode-workitems';
+import { analyzeIntroductionReasons } from '@/lib/llm-new-intro-reason';
+import { generateQualitySummary } from '@/lib/llm-quality-summary';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,7 +15,7 @@ const cache = new Map<string, { data: any; timestamp: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 分钟
 
 // 缓存版本号（用于强制失效）
-const CACHE_VERSION = 'v4-percent-change';
+const CACHE_VERSION = 'v5-intro-reason';
 
 function getCacheKey(period: string, compare: boolean): string {
     return `${CACHE_VERSION}-${period}-${compare}`;
@@ -90,9 +92,37 @@ export async function GET(request: NextRequest) {
         const p1PlusBugs = getP1PlusBugs(currentItems);
         const rollbacks = getRollbacks(currentItems);
         const financialLosses = getFinancialLosses(currentItems);
-        const newIntroBugs = getNewIntroBugs(currentItems);
-        
+        const newIntroBugsBase = getNewIntroBugs(currentItems);
+        const reasonMap =
+            newIntroBugsBase.rows.length > 0
+                ? await analyzeIntroductionReasons(
+                      newIntroBugsBase.rows.map((r) => ({
+                          id: r.id,
+                          title: r.title,
+                          platform: r.platform,
+                      })),
+                  )
+                : {};
+        const newIntroBugs = {
+            ...newIntroBugsBase,
+            rows: newIntroBugsBase.rows.map((row) => ({
+                ...row,
+                introductionReason: reasonMap[row.id] ?? '待分析',
+            })),
+        };
+
         console.log('[quality-report] 新引入问题数:', newIntroBugs.rows.length);
+
+        // 生成 LLM 质量分析总结
+        const llmSummary = await generateQualitySummary({
+            periodLabel: label,
+            indicators,
+            charts,
+            p1PlusBugs,
+            rollbacks,
+            financialLosses,
+            newIntroBugs,
+        });
 
         const response = NextResponse.json({
             periodLabel: label,
@@ -116,6 +146,7 @@ export async function GET(request: NextRequest) {
                     currentFinancial > 0 ? `资损问题：${currentFinancial} 起` : '无资损问题',
                 ].filter(Boolean) as string[],
             },
+            llmSummary,
             meta: {
                 currentRange: { start: start.toISOString(), end: end.toISOString() },
                 previousRange: prevRange ? { start: prevRange.start.toISOString(), end: prevRange.end.toISOString() } : null,
@@ -616,7 +647,9 @@ function getNewIntroBugs(items: any[]) {
             url: r.url,
             createdAt: r.createdAt,
             description: r.title,
-            rootCause: '待分析'
+            rootCause: '待分析',
+            problemReason: r.problemReason,
+            fixDescription: r.fixDescription
         }))
     };
 }
