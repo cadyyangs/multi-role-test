@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parsePeriodParam, periodToRange, previousPeriodRange } from '@/lib/quality-period';
 import { fetchPingCodeItemsForRange } from '@/lib/pingcode-workitems';
 import { analyzeIntroductionReasons } from '@/lib/llm-new-intro-reason';
+import { analyzePreventionMeasures } from '@/lib/llm-prevention-measure';
 import { generateQualitySummary } from '@/lib/llm-quality-summary';
 
 export const dynamic = 'force-dynamic';
@@ -93,6 +94,8 @@ export async function GET(request: NextRequest) {
         const rollbacks = getRollbacks(currentItems);
         const financialLosses = getFinancialLosses(currentItems);
         const newIntroBugsBase = getNewIntroBugs(currentItems);
+        
+        // LLM 分析引入原因
         const reasonMap =
             newIntroBugsBase.rows.length > 0
                 ? await analyzeIntroductionReasons(
@@ -103,11 +106,28 @@ export async function GET(request: NextRequest) {
                       })),
                   )
                 : {};
+        
+        // LLM 分析防范未然措施（需要先有引入原因）
+        const preventionInput = newIntroBugsBase.rows
+            .filter((r) => reasonMap[r.id] && reasonMap[r.id] !== '待分析')
+            .map((r) => ({
+                id: r.id,
+                title: r.title,
+                platform: r.platform,
+                introductionReason: reasonMap[r.id] || '',
+            }));
+        
+        const preventionMap =
+            preventionInput.length > 0
+                ? await analyzePreventionMeasures(preventionInput)
+                : {};
+        
         const newIntroBugs = {
             ...newIntroBugsBase,
             rows: newIntroBugsBase.rows.map((row) => ({
                 ...row,
                 introductionReason: reasonMap[row.id] ?? '待分析',
+                preventionMeasure: preventionMap[row.id] ?? '待分析',
             })),
         };
 

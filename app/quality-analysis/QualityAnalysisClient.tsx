@@ -438,7 +438,7 @@ export function QualityAnalysisClient() {
                                     <th className="px-3 py-2 font-semibold">平台</th>
                                     <th className="px-3 py-2 font-semibold">共性问题</th>
                                     <th className="px-3 py-2 font-semibold">引入原因 (AI 分析)</th>
-                                    <th className="px-3 py-2 font-semibold">防患未然</th>
+                                    <th className="px-3 py-2 font-semibold">防范未然 (AI 分析)</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -461,7 +461,9 @@ export function QualityAnalysisClient() {
                                         <td className="max-w-md px-3 py-2 text-slate-700">
                                             {bug.introductionReason ?? '—'}
                                         </td>
-                                        <td className="px-3 py-2 text-slate-600">待补充</td>
+                                        <td className="max-w-md px-3 py-2 text-slate-600">
+                                            {bug.preventionMeasure ?? '—'}
+                                        </td>
                                     </tr>
                                 ))}
                             </tbody>

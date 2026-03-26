@@ -78,6 +78,8 @@ export interface NewIntroBugRow {
     description: string;
     /** LLM 根据标题与平台推断的缺陷引入原因 */
     introductionReason: string;
+    /** LLM 根据问题推断的防范未然措施 */
+    preventionMeasure?: string;
     /** 问题原因（从 PingCode properties.wentiyuanyin 提取） */
     problemReason?: string;
     /** 修复描述问题（从 PingCode properties.xiufumiaoshuwenti 提取） */
