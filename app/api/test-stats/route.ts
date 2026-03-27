@@ -1,5 +1,9 @@
+/**
+ * 测试趋势统计 API：含「用例库勾选」任务与内置用例任务拆分（按 TestResult.caseId 推断）
+ */
 import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
+import { resolveRunCaseSource } from '@/lib/test-run-classify';
 
 const prisma = new PrismaClient();
 
@@ -37,28 +41,35 @@ export async function GET(request: NextRequest) {
       where.environment = envMap[environment] || environment;
     }
     
-    // 获取所有测试记录
     const runs = await prisma.testRun.findMany({
       where,
       orderBy: { startTime: 'asc' },
-      select: {
-        runId: true,
-        startTime: true,
-        status: true,
-        passRate: true,
-        totalCases: true,
-        passedCases: true,
-        failedCases: true,
-        durationMs: true,
-        environment: true,
-        testType: true,
-      }
+      include: {
+        results: { select: { caseId: true } },
+      },
     });
     
-    // 计算统计数据
     const totalRuns = runs.length;
-    const successRuns = runs.filter(r => r.status === 'success').length;
-    const failureRuns = runs.filter(r => r.status === 'failure').length;
+    const successRuns = runs.filter((r) => r.status === 'success').length;
+    const failureRuns = runs.filter((r) => r.status === 'failure').length;
+    const runningRuns = runs.filter((r) => r.status === 'running').length;
+
+    let libraryRuns = 0;
+    let builtinRuns = 0;
+    let emptyRuns = 0;
+
+    for (const run of runs) {
+      const caseIds = run.results.map((x) => x.caseId);
+      const src = resolveRunCaseSource(run.summary, caseIds);
+      if (src === 'library') {
+        libraryRuns++;
+      } else if (src === 'builtin') {
+        builtinRuns++;
+      } else {
+        emptyRuns++;
+      }
+    }
+
     const avgPassRate = runs.length > 0
       ? runs.reduce((sum, r) => sum + (r.passRate || 0), 0) / runs.length
       : 0;
@@ -66,9 +77,19 @@ export async function GET(request: NextRequest) {
       ? runs.reduce((sum, r) => sum + (r.durationMs || 0), 0) / runs.length
       : 0;
     
-    // 按日期分组统计
-    const dailyStats: any = {};
-    runs.forEach(run => {
+    const dailyStats: Record<string, {
+      date: string;
+      total: number;
+      success: number;
+      failure: number;
+      library: number;
+      builtin: number;
+      empty: number;
+      passRates: number[];
+      durations: number[];
+    }> = {};
+
+    runs.forEach((run) => {
       const date = new Date(run.startTime).toISOString().split('T')[0];
       if (!dailyStats[date]) {
         dailyStats[date] = {
@@ -76,29 +97,53 @@ export async function GET(request: NextRequest) {
           total: 0,
           success: 0,
           failure: 0,
+          library: 0,
+          builtin: 0,
+          empty: 0,
           passRates: [],
-          durations: []
+          durations: [],
         };
       }
-      dailyStats[date].total++;
-      if (run.status === 'success') dailyStats[date].success++;
-      else dailyStats[date].failure++;
-      dailyStats[date].passRates.push(run.passRate);
-      if (run.durationMs) dailyStats[date].durations.push(run.durationMs);
+      const d = dailyStats[date];
+      d.total++;
+      if (run.status === 'success') {
+        d.success++;
+      } else if (run.status === 'failure') {
+        d.failure++;
+      }
+      const caseIds = run.results.map((x) => x.caseId);
+      const src = resolveRunCaseSource(run.summary, caseIds);
+      if (src === 'library') {
+        d.library++;
+      } else if (src === 'builtin') {
+        d.builtin++;
+      } else {
+        d.empty++;
+      }
+      d.passRates.push(run.passRate ?? 0);
+      if (run.durationMs) {
+        d.durations.push(run.durationMs);
+      }
     });
     
-    // 计算每日平均通过率
-    const dailyData = Object.values(dailyStats).map((stat: any) => ({
-      ...stat,
-      avgPassRate: stat.passRates.length > 0
-        ? stat.passRates.reduce((a: number, b: number) => a + b, 0) / stat.passRates.length
-        : 0,
-      avgDuration: stat.durations.length > 0
-        ? stat.durations.reduce((a: number, b: number) => a + b, 0) / stat.durations.length
-        : 0
-    }));
+    const dailyData = Object.values(dailyStats)
+      .map((stat) => ({
+        date: stat.date,
+        total: stat.total,
+        success: stat.success,
+        failure: stat.failure,
+        library: stat.library,
+        builtin: stat.builtin,
+        empty: stat.empty,
+        avgPassRate: stat.passRates.length > 0
+          ? stat.passRates.reduce((a, b) => a + b, 0) / stat.passRates.length
+          : 0,
+        avgDuration: stat.durations.length > 0
+          ? stat.durations.reduce((a, b) => a + b, 0) / stat.durations.length
+          : 0,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
     
-    // 最近 7 天趋势
     const last7Days = dailyData.slice(-7);
     const passRateTrend = last7Days.length >= 2
       ? last7Days[last7Days.length - 1].avgPassRate - last7Days[0].avgPassRate
@@ -109,13 +154,25 @@ export async function GET(request: NextRequest) {
         totalRuns,
         successRuns,
         failureRuns,
+        runningRuns,
+        libraryRuns,
+        builtinRuns,
+        emptyRuns,
         avgPassRate,
         avgDuration,
         passRateTrend,
         successRate: totalRuns > 0 ? (successRuns / totalRuns) * 100 : 0
       },
       dailyData,
-      recentRuns: runs.slice(-10).reverse()
+      recentRuns: runs.slice(-10).reverse().map((r) => ({
+        runId: r.runId,
+        startTime: r.startTime,
+        status: r.status,
+        passRate: r.passRate,
+        totalCases: r.totalCases,
+        failedCases: r.failedCases,
+        caseSource: resolveRunCaseSource(r.summary, r.results.map((x) => x.caseId)),
+      })),
     });
   } catch (error) {
     console.error('Failed to fetch test stats:', error);

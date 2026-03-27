@@ -3,6 +3,7 @@ import { PrismaClient } from '@/generated/prisma';
 import { executePlaywrightTests, updateTestRunSummary, TestExecutionConfig } from '@/lib/playwright-runner';
 import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
+import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
 
 const prisma = new PrismaClient();
 
@@ -41,7 +42,10 @@ export async function POST(
       (existing?.platform?.trim() || null) ||
       null;
 
-    // 更新测试状态为 running，并补全从任务名推断的平台
+    const caseSource: 'library' | 'builtin' =
+      Array.isArray(selectedCaseIds) && selectedCaseIds.length > 0 ? 'library' : 'builtin';
+
+    // 更新测试状态为 running，并写入 caseSource 供趋势「库内任务」聚合（与仅内置 ID 的勾选区分）
     await prisma.testRun.update({
       where: { runId },
       data: {
@@ -49,6 +53,7 @@ export async function POST(
         startTime: new Date(),
         taskName: mergedTaskName,
         ...(resolvedPlatform ? { platform: resolvedPlatform } : {}),
+        summary: JSON.stringify({ caseSource }),
       },
     });
 
@@ -61,6 +66,7 @@ export async function POST(
       environment,
       testType,
       Array.isArray(selectedCaseIds) ? selectedCaseIds : undefined,
+      caseSource,
     ).catch(console.error);
 
     return NextResponse.json({ 
@@ -85,6 +91,7 @@ async function runTestsAsync(
   environment: string = 'dev',
   testType: string = 'ui',
   selectedCaseIds?: string[],
+  caseSource: 'library' | 'builtin' = 'builtin',
 ) {
   console.log(`\n🚀 Starting async test execution for ${runId}`);
   
@@ -95,22 +102,38 @@ async function runTestsAsync(
     environment: environment ?? 'dev',
     testType: testType ?? 'ui',
     selectedCaseIds,
+    caseSource,
   };
 
   try {
     const results = await executePlaywrightTests(config);
-    await updateTestRunSummary(runId, results);
+    await updateTestRunSummary(runId, results, { caseSource });
     console.log(`✅ Test execution completed for ${runId}`);
   } catch (error) {
     console.error(`❌ Test execution failed for ${runId}:`, error);
     try {
+      const existing = await prisma.testRun.findUnique({
+        where: { runId },
+        select: { summary: true },
+      });
+      let prev: Record<string, unknown> = {};
+      try {
+        if (existing?.summary) {
+          prev = JSON.parse(existing.summary) as Record<string, unknown>;
+        }
+      } catch {
+        prev = {};
+      }
+      const cs = parseCaseSourceFromSummary(existing?.summary ?? null) ?? caseSource;
       await prisma.testRun.update({
         where: { runId },
         data: {
           status: 'failure',
           endTime: new Date(),
           summary: JSON.stringify({
+            ...prev,
             error: error instanceof Error ? error.message : 'Unknown error',
+            caseSource: cs,
           }),
         },
       });
@@ -127,6 +150,7 @@ async function runTestsAsync(
       if (!run || run.status !== 'running') {
         return;
       }
+      const preservedCs = parseCaseSourceFromSummary(run.summary ?? null);
       const rc = run._count.results;
       if (rc === 0) {
         await prisma.testRun.update({
@@ -142,6 +166,7 @@ async function runTestsAsync(
             summary: JSON.stringify({
               reason: 'run-finalized-no-results',
               note: '执行结束但无有效用例结果，已标记为失败',
+              ...(preservedCs ? { caseSource: preservedCs } : {}),
             }),
           },
         });
@@ -169,6 +194,7 @@ async function runTestsAsync(
               passed,
               failed,
               reason: 'run-finalized-from-db-results',
+              ...(preservedCs ? { caseSource: preservedCs } : {}),
             }),
           },
         });

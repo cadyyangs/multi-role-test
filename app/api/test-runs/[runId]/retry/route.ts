@@ -8,6 +8,7 @@ import { PrismaClient } from '@/generated/prisma';
 import { executePlaywrightTests, updateTestRunSummary, TestExecutionConfig } from '@/lib/playwright-runner';
 import { formatNewTestRunId, normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
+import { parseCaseSourceFromSummary, classifyRunByResults } from '@/lib/test-run-classify';
 
 const prisma = new PrismaClient();
 
@@ -43,6 +44,11 @@ export async function POST(
 
         const caseIds = [...new Set(originalRun.results.map(r => r.caseId))];
 
+        const inferred = classifyRunByResults(caseIds);
+        const caseSource: 'library' | 'builtin' =
+            parseCaseSourceFromSummary(originalRun.summary) ??
+            (inferred === 'library' ? 'library' : 'builtin');
+
         const newRunId = formatNewTestRunId();
 
         const resolvedPlatform =
@@ -60,6 +66,7 @@ export async function POST(
                 triggerType: 'manual',
                 status: 'running',
                 startTime: new Date(),
+                summary: JSON.stringify({ caseSource }),
             },
         });
 
@@ -70,6 +77,7 @@ export async function POST(
             originalRun.environment,
             originalRun.testType,
             caseIds.length > 0 ? caseIds : undefined,
+            caseSource,
         ).catch(console.error);
 
         return NextResponse.json({
@@ -94,6 +102,7 @@ async function runTestsAsync(
     environment: string = 'dev',
     testType: string = 'ui',
     selectedCaseIds?: string[],
+    caseSource: 'library' | 'builtin' = 'builtin',
 ) {
     console.log(`\n🔄 Starting retry test execution for ${runId}`);
 
@@ -104,22 +113,38 @@ async function runTestsAsync(
         environment: environment ?? 'dev',
         testType: testType ?? 'ui',
         selectedCaseIds,
+        caseSource,
     };
 
     try {
         const results = await executePlaywrightTests(config);
-        await updateTestRunSummary(runId, results);
+        await updateTestRunSummary(runId, results, { caseSource });
         console.log(`✅ Retry test execution completed for ${runId}`);
     } catch (error) {
         console.error(`❌ Retry test execution failed for ${runId}:`, error);
         try {
+            const existing = await prisma.testRun.findUnique({
+                where: { runId },
+                select: { summary: true },
+            });
+            let prev: Record<string, unknown> = {};
+            try {
+                if (existing?.summary) {
+                    prev = JSON.parse(existing.summary) as Record<string, unknown>;
+                }
+            } catch {
+                prev = {};
+            }
+            const cs = parseCaseSourceFromSummary(existing?.summary ?? null) ?? caseSource;
             await prisma.testRun.update({
                 where: { runId },
                 data: {
                     status: 'failure',
                     endTime: new Date(),
                     summary: JSON.stringify({
+                        ...prev,
                         error: error instanceof Error ? error.message : 'Unknown error',
+                        caseSource: cs,
                     }),
                 },
             });
@@ -135,6 +160,7 @@ async function runTestsAsync(
             if (!run || run.status !== 'running') {
                 return;
             }
+            const preservedCs = parseCaseSourceFromSummary(run.summary ?? null);
             const rc = run._count.results;
             if (rc === 0) {
                 await prisma.testRun.update({
@@ -150,6 +176,7 @@ async function runTestsAsync(
                         summary: JSON.stringify({
                             reason: 'run-finalized-no-results',
                             note: '执行结束但无有效用例结果，已标记为失败',
+                            ...(preservedCs ? { caseSource: preservedCs } : {}),
                         }),
                     },
                 });
@@ -176,6 +203,7 @@ async function runTestsAsync(
                             passed,
                             failed,
                             reason: 'run-finalized-from-db-results',
+                            ...(preservedCs ? { caseSource: preservedCs } : {}),
                         }),
                     },
                 });

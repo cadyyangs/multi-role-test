@@ -6,6 +6,7 @@ import { chromium, Browser, Page, BrowserContext } from 'playwright';
 import type { BrowserContextOptions } from 'playwright';
 import { PrismaClient } from '@/generated/prisma';
 import { sanitizeRunIdForFilePath } from '@/lib/test-run-id';
+import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -132,6 +133,10 @@ export interface TestExecutionConfig {
    * 从 /api/test-cases 勾选的 caseId 列表；不传或空数组则沿用内置 TEST_CASES（按 testType 筛选）
    */
   selectedCaseIds?: string[];
+  /**
+   * 任务来源：勾选执行 → library；默认内置套件 → builtin（写入 summary，供趋势按「库内任务」聚合）
+   */
+  caseSource?: 'library' | 'builtin';
 }
 
 export interface TestResult {
@@ -713,7 +718,18 @@ async function captureScreenshot(page: Page, runId: string, caseId: string): Pro
   }
 }
 
-export async function updateTestRunSummary(runId: string, results: TestResult[]) {
+export async function updateTestRunSummary(
+  runId: string,
+  results: TestResult[],
+  options?: { caseSource?: 'library' | 'builtin' },
+) {
+  const existing = await prisma.testRun.findUnique({
+    where: { runId },
+    select: { summary: true },
+  });
+  const preservedCaseSource =
+    options?.caseSource ?? parseCaseSourceFromSummary(existing?.summary ?? null);
+
   const totalCases = results.length;
   const passedCases = results.filter((r) => r.status === 'passed').length;
   const failedCases = results.filter((r) => r.status === 'failed').length;
@@ -742,9 +758,10 @@ export async function updateTestRunSummary(runId: string, results: TestResult[])
         passed: passedCases,
         failed: failedCases,
         skipped: skippedCases,
+        ...(preservedCaseSource ? { caseSource: preservedCaseSource } : {}),
       }),
     },
   });
-  
+
   console.log(`📊 Test run ${runId} completed: ${passedCases}/${totalCases} passed (${passRate.toFixed(1)}%)`);
 }
