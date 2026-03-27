@@ -377,7 +377,7 @@ export default function TestTrendsPage() {
           <h3 className="text-xl font-semibold text-gray-700 mb-2">暂无测试数据</h3>
           <p className="text-gray-500 mb-6">执行一些测试后，趋势图表将在这里显示</p>
           <a
-            href="/test-runs/new"
+            href="/test-runs/create"
             className="inline-block bg-blue-500 text-white px-6 py-2 rounded-lg hover:bg-blue-600 transition"
           >
             执行第一次测试

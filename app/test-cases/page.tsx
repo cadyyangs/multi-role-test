@@ -3,7 +3,10 @@
 /**
  * 智能生成测试用例：调用 LLM 生成 / 从 Cursor 粘贴导入入库，支持模块筛选
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
+import { useRouter } from 'next/navigation';
+import RichTextEditor, { type RichTextEditorHandle } from '@/components/rich-text-editor';
+import { HeaderFilter, type FilterOption } from '@/components/header-filter';
 
 type TestCase = {
     id: string;
@@ -21,55 +24,88 @@ type TestCase = {
 };
 
 export default function TestCasesPage() {
+    const router = useRouter();
     const [list, setList] = useState<TestCase[]>([]);
     const [loading, setLoading] = useState(true);
     const [moduleFilter, setModuleFilter] = useState('');
     const [modules, setModules] = useState<string[]>([]);
+    const [platformFilter, setPlatformFilter] = useState('');
+    const [platformNotes, setPlatformNotes] = useState<string[]>([]);
+    const [caseTypeFilter, setCaseTypeFilter] = useState('');
+    const [caseTypes, setCaseTypes] = useState<string[]>([]);
     const [pasteOpen, setPasteOpen] = useState(false);
     const [pasteContent, setPasteContent] = useState('');
     const [importing, setImporting] = useState(false);
 
     // LLM 生成（接入 /test-case 规范）
     const [llmOpen, setLlmOpen] = useState(false);
-    const [llmInputType, setLlmInputType] = useState<'confluence' | 'image' | 'description'>('confluence');
+    const [llmInputType, setLlmInputType] = useState<'confluence' | 'description'>('confluence');
     const [llmContent, setLlmContent] = useState('');
-    const [llmImageFile, setLlmImageFile] = useState<File | null>(null);
+    const richEditorRef = useRef<RichTextEditorHandle>(null);
     const [llmScope, setLlmScope] = useState('');
     const [llmPlatforms, setLlmPlatforms] = useState('');
     const [generating, setGenerating] = useState(false);
 
     const PAGE_SIZE = 20;
     const [currentPage, setCurrentPage] = useState(1);
-    const [collapsedModules, setCollapsedModules] = useState<Set<string>>(new Set());
     const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [batchDeleting, setBatchDeleting] = useState(false);
 
+    const filteredList = useMemo(() => {
+        let result = list;
+        if (moduleFilter) {
+            result = result.filter((c) => (c.module || '') === moduleFilter);
+        }
+        if (platformFilter) {
+            result = result.filter((c) => (c.platformNote || '') === platformFilter);
+        }
+        if (caseTypeFilter) {
+            result = result.filter((c) => c.caseType === caseTypeFilter);
+        }
+        return result;
+    }, [list, moduleFilter, platformFilter, caseTypeFilter]);
+
     const loadList = () => {
-        const url = moduleFilter
-            ? `/api/test-cases?module=${encodeURIComponent(moduleFilter)}`
-            : '/api/test-cases';
-        return fetch(url)
+        return fetch('/api/test-cases')
             .then((res) => res.json())
             .then((data) => {
                 const arr = Array.isArray(data) ? data : [];
                 setList(arr);
-                if (!moduleFilter) {
-                    const mods = Array.from(new Set(arr.map((c: TestCase) => c.module).filter(Boolean))).sort();
-                    setModules(mods);
-                }
+                const mods = Array.from(new Set(arr.map((c: TestCase) => c.module).filter(Boolean))).sort();
+                setModules(mods);
+                const plats = Array.from(
+                    new Set(arr.map((c: TestCase) => c.platformNote).filter(Boolean)),
+                ).sort() as string[];
+                setPlatformNotes(plats);
+                const types = Array.from(
+                    new Set(arr.map((c: TestCase) => c.caseType).filter(Boolean)),
+                ).sort() as string[];
+                setCaseTypes(types);
             })
             .catch(() => setList([]));
     };
 
     useEffect(() => {
         loadList().finally(() => setLoading(false));
-    }, [moduleFilter]);
+    }, []);
 
     useEffect(() => {
-        const maxPage = Math.ceil(list.length / PAGE_SIZE) || 1;
+        const maxPage = Math.ceil(filteredList.length / PAGE_SIZE) || 1;
         if (currentPage > maxPage) setCurrentPage(1);
-    }, [list.length, currentPage]);
+    }, [filteredList.length, currentPage]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [moduleFilter, platformFilter, caseTypeFilter]);
+
+    const hasFilter = !!(moduleFilter || caseTypeFilter || platformFilter);
+
+    const formatDate = (iso: string) => {
+        const d = new Date(iso);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
 
     const handleImport = async () => {
         if (!pasteContent.trim()) {
@@ -137,66 +173,55 @@ export default function TestCasesPage() {
         }
     };
 
-    const handleDeleteByModule = async (moduleName: string) => {
-        const count = list.filter((c) => (c.module || '未分类') === moduleName).length;
-        if (!confirm(`确定删除模块「${moduleName}」下的全部 ${count} 条用例？`)) return;
-        setBatchDeleting(true);
-        try {
-            const res = await fetch('/api/test-cases/batch-delete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ module: moduleName }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                alert(data.error || '删除失败');
-                return;
-            }
-            setSelectedIds(new Set());
-            loadList();
-            alert(`已删除 ${data.count ?? 0} 条用例`);
-        } catch (e) {
-            alert('删除失败：' + String(e));
-        } finally {
-            setBatchDeleting(false);
+    const handleRunSelected = () => {
+        const caseIds = list
+            .filter((c) => selectedIds.has(c.id))
+            .map((c) => c.caseId);
+        if (caseIds.length === 0) {
+            alert('请先勾选要执行的用例');
+            return;
         }
+        const params = new URLSearchParams();
+        params.set('caseIds', caseIds.join(','));
+        router.push(`/test-runs/create?${params.toString()}`);
     };
 
     const handleExportExcel = () => {
-        const url = moduleFilter
-            ? `/api/test-cases/export?module=${encodeURIComponent(moduleFilter)}`
-            : '/api/test-cases/export';
+        const params = new URLSearchParams();
+        if (selectedIds.size > 0) {
+            params.set('ids', Array.from(selectedIds).join(','));
+        } else {
+            if (moduleFilter) params.set('module', moduleFilter);
+            if (platformFilter) params.set('platform', platformFilter);
+            if (caseTypeFilter) params.set('caseType', caseTypeFilter);
+        }
+        const qs = params.toString();
+        const url = `/api/test-cases/export${qs ? `?${qs}` : ''}`;
         const a = document.createElement('a');
         a.href = url;
-        a.download = `测试用例${moduleFilter ? `-${moduleFilter}` : ''}.xlsx`;
+        const suffix = selectedIds.size > 0 ? `-已选${selectedIds.size}条` : '';
+        a.download = `测试用例${suffix}.xlsx`;
         a.click();
     };
 
     const handleLlmGenerate = async () => {
         let content = '';
+        let images: string[] = [];
         if (llmInputType === 'confluence') {
             content = llmContent.trim();
             if (!content) {
                 alert('请输入 Confluence 链接');
                 return;
             }
-        } else if (llmInputType === 'image') {
-            if (!llmImageFile) {
-                alert('请选择图片');
-                return;
-            }
-            content = await new Promise<string>((resolve, reject) => {
-                const r = new FileReader();
-                r.onload = () => resolve(r.result as string);
-                r.onerror = reject;
-                r.readAsDataURL(llmImageFile);
-            });
         } else {
-            content = llmContent.trim();
-            if (!content) {
+            const editorText = richEditorRef.current?.getText() ?? llmContent.trim();
+            const editorImages = richEditorRef.current?.getImages() ?? [];
+            if (!editorText && editorImages.length === 0) {
                 alert('请输入功能描述');
                 return;
             }
+            content = editorText;
+            images = editorImages;
         }
         setGenerating(true);
         try {
@@ -207,12 +232,12 @@ export default function TestCasesPage() {
                     .split(/[,，、]/)
                     .map((p) => p.trim())
                     .filter(Boolean);
-            options.needRequirementAnalysis = llmInputType === 'confluence' || llmInputType === 'image';
+            options.needRequirementAnalysis = llmInputType === 'confluence' || images.length > 0;
 
             const res = await fetch('/api/test-cases/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ inputType: llmInputType, content, options }),
+                body: JSON.stringify({ inputType: llmInputType, content, images: images.length > 0 ? images : undefined, options }),
             });
             const data = await res.json();
             if (!res.ok) {
@@ -221,7 +246,7 @@ export default function TestCasesPage() {
                 return;
             }
             setLlmContent('');
-            setLlmImageFile(null);
+            richEditorRef.current?.clear();
             loadList();
             alert(`已生成并导入 ${data.count ?? 0} 条用例`);
         } catch (e) {
@@ -238,12 +263,10 @@ export default function TestCasesPage() {
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">
                     智能生成测试用例
                 </h1>
-                <p className="mt-1 text-slate-600">
-                    调用 LLM 生成导入 / 从 Cursor 粘贴导入，支持模块筛选
-                </p>
+                
             </div>
 
-            {/* 调用 LLM 生成导入 / 从 Cursor 粘贴导入 并列 */}
+            {/* AI 生成用例 / Cursor 导入 并列 */}
             <div className="mb-6 flex flex-wrap items-center gap-3">
                 {!llmOpen ? (
                     <button
@@ -254,16 +277,16 @@ export default function TestCasesPage() {
                         <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
                         </svg>
-                        调用 LLM 生成导入
+                        AI 生成用例
                     </button>
                 ) : (
                     <div className="card w-full basis-full p-6">
-                        <h2 className="mb-4 text-lg font-semibold text-slate-900">调用 LLM 生成导入</h2>
+                        <h2 className="mb-4 text-lg font-semibold text-slate-900">AI 生成用例</h2>
                         <p className="mb-4 text-sm text-slate-600">
-                            按 /test-case 规范与 case_rule.mdc 生成稿定商品测试用例，输入 Confluence 链接、图片或功能描述，点击开始生成即可导入
+                            按 /test-case 规范与 case_rule.mdc 生成稿定商品测试用例，输入 Confluence 链接或功能描述（支持图文），点击开始生成即可导入
                         </p>
                         <div className="mb-4 flex flex-wrap gap-3">
-                            {(['confluence', 'image', 'description'] as const).map((t) => (
+                            {(['confluence', 'description'] as const).map((t) => (
                                 <label key={t} className="flex cursor-pointer items-center gap-2">
                                     <input
                                         type="radio"
@@ -274,37 +297,28 @@ export default function TestCasesPage() {
                                     />
                                     <span className="text-sm">
                                         {t === 'confluence' && 'Confluence 链接'}
-                                        {t === 'image' && '图片'}
-                                        {t === 'description' && '功能描述'}
+                                        {t === 'description' && '功能描述（支持图文）'}
                                     </span>
                                 </label>
                             ))}
                         </div>
-                        {llmInputType === 'image' ? (
-                            <div className="mb-4">
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    onChange={(e) => setLlmImageFile(e.target.files?.[0] ?? null)}
-                                    className="text-sm text-slate-600"
-                                />
-                                {llmImageFile && (
-                                    <span className="ml-2 text-slate-500">{llmImageFile.name}</span>
-                                )}
-                            </div>
-                        ) : null}
-                        {(llmInputType === 'confluence' || llmInputType === 'description') && (
+                        {llmInputType === 'confluence' && (
                             <textarea
                                 value={llmContent}
                                 onChange={(e) => setLlmContent(e.target.value)}
                                 className="input-base mb-4 font-mono text-sm"
-                                rows={llmInputType === 'confluence' ? 2 : 6}
-                                placeholder={
-                                    llmInputType === 'confluence'
-                                        ? '如：https://doc.huanleguang.com/pages/viewpage.action?pageId=498440014'
-                                        : '描述要测试的功能模块、场景、平台等'
-                                }
+                                rows={2}
+                                placeholder="如：https://doc.huanleguang.com/pages/viewpage.action?pageId=498440014"
                             />
+                        )}
+                        {llmInputType === 'description' && (
+                            <div className="mb-4">
+                                <RichTextEditor
+                                    ref={richEditorRef}
+                                    placeholder="描述要测试的功能模块、场景、平台等，支持粘贴截图"
+                                    minHeight={160}
+                                />
+                            </div>
                         )}
                         <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
                             <span className="text-xs font-medium text-slate-500">生成选项（可选）</span>
@@ -349,7 +363,7 @@ export default function TestCasesPage() {
                                 onClick={() => {
                                     setLlmOpen(false);
                                     setLlmContent('');
-                                    setLlmImageFile(null);
+                                    richEditorRef.current?.clear();
                                 }}
                                 className="btn-secondary"
                             >
@@ -369,35 +383,29 @@ export default function TestCasesPage() {
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                     </svg>
-                    从 Cursor 粘贴导入
+                    Cursor 导入
                 </button>
-                <label className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-slate-700">模块筛选</span>
-                    <select
-                        value={moduleFilter}
-                        onChange={(e) => setModuleFilter(e.target.value)}
-                        className="input-base w-auto min-w-[140px]"
-                    >
-                        <option value="">全部</option>
-                        {modules.map((m) => (
-                            <option key={m} value={m}>
-                                {m}
-                            </option>
-                        ))}
-                    </select>
-                </label>
                 <button type="button" onClick={handleExportExcel} className="btn-secondary">
                     导出 Excel
                 </button>
                 {selectedIds.size > 0 && (
-                    <button
-                        type="button"
-                        onClick={handleBatchDelete}
-                        disabled={batchDeleting}
-                        className="rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                    >
-                        {batchDeleting ? '删除中...' : `批量删除 (${selectedIds.size})`}
-                    </button>
+                    <>
+                        <button
+                            type="button"
+                            onClick={handleRunSelected}
+                            className="rounded-lg bg-green-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-green-700"
+                        >
+                            执行测试 ({selectedIds.size})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleBatchDelete}
+                            disabled={batchDeleting}
+                            className="rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                            {batchDeleting ? '删除中...' : `批量删除 (${selectedIds.size})`}
+                        </button>
+                    </>
                 )}
             </div>
 
@@ -437,211 +445,350 @@ export default function TestCasesPage() {
             )}
 
             {loading ? (
-                <div className="card flex items-center justify-center p-12">
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex items-center justify-center p-12">
                     <span className="text-slate-500">加载中...</span>
                 </div>
-            ) : list.length === 0 ? (
-                <div className="card p-12 text-center text-slate-500">
-                    暂无用例。在 Cursor 用 /test-case 生成后，点击「从 Cursor 粘贴导入」导入。
+            ) : filteredList.length === 0 && !hasFilter ? (
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center text-slate-500">
+                    暂无用例。点击「AI 生成用例」或「Cursor 导入」添加测试用例。
                 </div>
             ) : (
-                <>
-                    {/* 按模块分组 + 分页 */}
-                    {(() => {
-                        const totalPages = Math.ceil(list.length / PAGE_SIZE) || 1;
-                        const start = (currentPage - 1) * PAGE_SIZE;
-                        const pageList = list.slice(start, start + PAGE_SIZE);
-                        const byModule = pageList.reduce<Record<string, TestCase[]>>((acc, c) => {
-                            const m = c.module || '未分类';
-                            if (!acc[m]) acc[m] = [];
-                            acc[m].push(c);
-                            return acc;
-                        }, {});
-                        const moduleOrder = Array.from(new Set(pageList.map((c) => c.module || '未分类')));
-
-                        return (
-                            <div className="space-y-4">
-                                {moduleOrder.map((moduleName) => {
-                                    const cases = byModule[moduleName] || [];
-                                    const isExpanded = !collapsedModules.has(moduleName);
-                                    const caseIds = cases.map((c) => c.id);
-                                    const allSelected = caseIds.length > 0 && caseIds.every((id) => selectedIds.has(id));
-                                    return (
-                                        <div key={moduleName} className="card overflow-hidden">
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setCollapsedModules((prev) => {
-                                                        const next = new Set(prev);
-                                                        if (next.has(moduleName)) next.delete(moduleName);
-                                                        else next.add(moduleName);
-                                                        return next;
-                                                    });
-                                                }}
-                                                title={isExpanded ? '点击收起' : '点击展开'}
-                                                className="flex w-full items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-3 text-left hover:bg-slate-100/80"
-                                            >
-                                                <span className="font-medium text-slate-800">{moduleName}</span>
-                                                <span className="flex items-center gap-2 text-sm text-slate-500">
-                                                    <label
-                                                        className="flex cursor-pointer items-center gap-1"
-                                                        onClick={(e) => e.stopPropagation()}
-                                                    >
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={allSelected}
-                                                            onChange={() => {
-                                                                setSelectedIds((prev) => {
-                                                                    const next = new Set(prev);
-                                                                    if (allSelected) caseIds.forEach((id) => next.delete(id));
-                                                                    else caseIds.forEach((id) => next.add(id));
-                                                                    return next;
-                                                                });
-                                                            }}
-                                                            className="h-4 w-4 rounded border-slate-300 text-primary-600"
-                                                        />
-                                                        <span>全选</span>
-                                                    </label>
-                                                    <span>{cases.length} 条</span>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            handleDeleteByModule(moduleName);
-                                                        }}
-                                                        disabled={batchDeleting}
-                                                        className="rounded px-2 py-0.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
-                                                        title="删除该模块下全部用例"
-                                                    >
-                                                        按模块删除
-                                                    </button>
-                                                    <svg
-                                                        className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
-                                                        fill="none"
-                                                        stroke="currentColor"
-                                                        viewBox="0 0 24 24"
-                                                    >
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                                    </svg>
-                                                </span>
-                                            </button>
-                                            {isExpanded && (
-                                                <div className="divide-y divide-slate-100">
-                                                    {cases.map((row) => (
-                                                        <div key={row.id} className="transition-colors hover:bg-slate-50/50">
-                                                            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                                                                <input
-                                                                    type="checkbox"
-                                                                    checked={selectedIds.has(row.id)}
-                                                                    onChange={(e) => {
-                                                                        setSelectedIds((prev) => {
-                                                                            const next = new Set(prev);
-                                                                            if (e.target.checked) next.add(row.id);
-                                                                            else next.delete(row.id);
-                                                                            return next;
-                                                                        });
-                                                                    }}
-                                                                    className="h-4 w-4 rounded border-slate-300 text-primary-600"
-                                                                />
-                                                                <span className="font-mono text-sm text-slate-600">{row.caseId}</span>
-                                                                <span className="badge-primary">{row.priority}</span>
-                                                                <span className="text-slate-500">{row.caseType}</span>
-                                                                <span className="min-w-0 flex-1 break-words text-slate-800">{row.title}</span>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        setExpandedCaseId((id) => (id === row.id ? null : row.id))
-                                                                    }
-                                                                    className="text-primary-600 hover:underline"
-                                                                >
-                                                                    {expandedCaseId === row.id ? '收起' : '查看'}
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleDelete(row.id)}
-                                                                    className="text-red-600 hover:underline"
-                                                                >
-                                                                    删除
-                                                                </button>
-                                                            </div>
-                                                            {expandedCaseId === row.id && (
-                                                                <div className="border-t border-slate-100 bg-slate-50/50 px-4 py-3 text-sm">
-                                                                    <div className="grid gap-3 sm:grid-cols-2">
-                                                                        {row.precondition && (
-                                                                            <div>
-                                                                                <span className="font-medium text-slate-600">前置条件：</span>
-                                                                                <span className="text-slate-700">{row.precondition}</span>
-                                                                            </div>
-                                                                        )}
-                                                                        {row.steps && (
-                                                                            <div className="sm:col-span-2">
-                                                                                <span className="font-medium text-slate-600">测试步骤：</span>
-                                                                                <pre className="mt-1 whitespace-pre-wrap text-slate-700">{row.steps}</pre>
-                                                                            </div>
-                                                                        )}
-                                                                        {row.testData && (
-                                                                            <div>
-                                                                                <span className="font-medium text-slate-600">测试数据：</span>
-                                                                                <span className="text-slate-700">{row.testData}</span>
-                                                                            </div>
-                                                                        )}
-                                                                        {row.expectedResult && (
-                                                                            <div>
-                                                                                <span className="font-medium text-slate-600">预期结果：</span>
-                                                                                <span className="text-slate-700">{row.expectedResult}</span>
-                                                                            </div>
-                                                                        )}
-                                                                        {row.platformNote && (
-                                                                            <div>
-                                                                                <span className="font-medium text-slate-600">平台标注：</span>
-                                                                                <span className="text-slate-700">{row.platformNote}</span>
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-
-                                {/* 分页 */}
-                                {totalPages > 1 && (
-                                    <div className="flex items-center justify-between border-t border-slate-200 pt-4">
-                                        <span className="text-sm text-slate-500">
-                                            第 {start + 1}-{Math.min(start + PAGE_SIZE, list.length)} 条，共 {list.length} 条
-                                        </span>
-                                        <div className="flex gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                                                disabled={currentPage <= 1}
-                                                className="btn-secondary disabled:opacity-50"
-                                            >
-                                                上一页
-                                            </button>
-                                            <span className="flex items-center px-3 text-sm text-slate-600">
-                                                {currentPage} / {totalPages}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                                                disabled={currentPage >= totalPages}
-                                                className="btn-secondary disabled:opacity-50"
-                                            >
-                                                下一页
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    })()}
-                </>
+                <CaseTable
+                    filteredList={filteredList}
+                    pageSize={PAGE_SIZE}
+                    currentPage={currentPage}
+                    setCurrentPage={setCurrentPage}
+                    selectedIds={selectedIds}
+                    setSelectedIds={setSelectedIds}
+                    expandedCaseId={expandedCaseId}
+                    setExpandedCaseId={setExpandedCaseId}
+                    platformFilter={platformFilter}
+                    setPlatformFilter={setPlatformFilter}
+                    moduleFilter={moduleFilter}
+                    setModuleFilter={setModuleFilter}
+                    caseTypeFilter={caseTypeFilter}
+                    setCaseTypeFilter={setCaseTypeFilter}
+                    platformNotes={platformNotes}
+                    modules={modules}
+                    caseTypes={caseTypes}
+                    hasFilter={!!(moduleFilter || caseTypeFilter || platformFilter)}
+                    formatDate={formatDate}
+                    handleDelete={handleDelete}
+                />
             )}
         </div>
+    );
+}
+
+/* ─── 用例表格组件（HTML table，与 /test-runs 风格统一） ─── */
+
+function CaseTable({
+    filteredList,
+    pageSize,
+    currentPage,
+    setCurrentPage,
+    selectedIds,
+    setSelectedIds,
+    expandedCaseId,
+    setExpandedCaseId,
+    platformFilter,
+    setPlatformFilter,
+    moduleFilter,
+    setModuleFilter,
+    caseTypeFilter,
+    setCaseTypeFilter,
+    platformNotes,
+    modules,
+    caseTypes,
+    hasFilter,
+    formatDate,
+    handleDelete,
+}: {
+    filteredList: TestCase[];
+    pageSize: number;
+    currentPage: number;
+    setCurrentPage: (v: number | ((p: number) => number)) => void;
+    selectedIds: Set<string>;
+    setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
+    expandedCaseId: string | null;
+    setExpandedCaseId: React.Dispatch<React.SetStateAction<string | null>>;
+    platformFilter: string;
+    setPlatformFilter: (v: string) => void;
+    moduleFilter: string;
+    setModuleFilter: (v: string) => void;
+    caseTypeFilter: string;
+    setCaseTypeFilter: (v: string) => void;
+    platformNotes: string[];
+    modules: string[];
+    caseTypes: string[];
+    hasFilter: boolean;
+    formatDate: (iso: string) => string;
+    handleDelete: (id: string) => void;
+}) {
+    const totalPages = Math.ceil(filteredList.length / pageSize) || 1;
+    const start = (currentPage - 1) * pageSize;
+    const pageList = filteredList.slice(start, start + pageSize);
+    const pageIds = pageList.map((c) => c.id);
+    const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+
+    const COL_COUNT = 9;
+
+    const platformOptions: FilterOption[] = [
+        { value: '', label: '全部' },
+        ...platformNotes.map((p) => ({ value: p, label: p })),
+    ];
+    const moduleOptions: FilterOption[] = [
+        { value: '', label: '全部' },
+        ...modules.map((m) => ({ value: m, label: m })),
+    ];
+    const caseTypeOptions: FilterOption[] = [
+        { value: '', label: '全部' },
+        ...caseTypes.map((t) => ({ value: t, label: t })),
+    ];
+
+    return (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+            {hasFilter && (
+                <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border-b border-blue-100 text-xs text-blue-700">
+                    <span>已筛选</span>
+                    <button
+                        type="button"
+                        onClick={() => { setPlatformFilter(''); setModuleFilter(''); setCaseTypeFilter(''); }}
+                        className="underline hover:text-blue-900"
+                    >
+                        清除全部筛选
+                    </button>
+                </div>
+            )}
+            <div className="overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm">
+                    <thead className="bg-slate-50">
+                        <tr>
+                            <th className="p-3 w-10">
+                                <input
+                                    type="checkbox"
+                                    checked={allPageSelected}
+                                    onChange={() => {
+                                        setSelectedIds((prev) => {
+                                            const next = new Set(prev);
+                                            if (allPageSelected) pageIds.forEach((id) => next.delete(id));
+                                            else pageIds.forEach((id) => next.add(id));
+                                            return next;
+                                        });
+                                    }}
+                                    className="h-4 w-4 rounded border-slate-300"
+                                    title="全选/取消本页"
+                                />
+                            </th>
+                            <th className="p-3 text-left">
+                                <HeaderFilter
+                                    label="平台"
+                                    options={platformOptions}
+                                    value={platformFilter}
+                                    onChange={setPlatformFilter}
+                                />
+                            </th>
+                            <th className="p-3 text-left">
+                                <HeaderFilter
+                                    label="模块"
+                                    options={moduleOptions}
+                                    value={moduleFilter}
+                                    onChange={setModuleFilter}
+                                />
+                            </th>
+                            <th className="p-3 text-left font-medium text-slate-600">用例ID</th>
+                            <th className="p-3 text-left font-medium text-slate-600">标题</th>
+                            <th className="p-3 text-left font-medium text-slate-600">优先级</th>
+                            <th className="p-3 text-left">
+                                <HeaderFilter
+                                    label="用例类型"
+                                    options={caseTypeOptions}
+                                    value={caseTypeFilter}
+                                    onChange={setCaseTypeFilter}
+                                />
+                            </th>
+                            <th className="p-3 text-left font-medium text-slate-600">创建时间</th>
+                            <th className="p-3 text-left font-medium text-slate-600">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {filteredList.length === 0 ? (
+                            <tr>
+                                <td colSpan={COL_COUNT} className="p-8 text-center text-slate-500">
+                                    没有匹配的用例
+                                </td>
+                            </tr>
+                        ) : (
+                            pageList.map((row) => (
+                                <CaseRow
+                                    key={row.id}
+                                    row={row}
+                                    colCount={COL_COUNT}
+                                    selected={selectedIds.has(row.id)}
+                                    expanded={expandedCaseId === row.id}
+                                    onToggleSelect={(checked) => {
+                                        setSelectedIds((prev) => {
+                                            const next = new Set(prev);
+                                            if (checked) next.add(row.id);
+                                            else next.delete(row.id);
+                                            return next;
+                                        });
+                                    }}
+                                    onToggleExpand={() =>
+                                        setExpandedCaseId((id) => (id === row.id ? null : row.id))
+                                    }
+                                    onDelete={() => handleDelete(row.id)}
+                                    formatDate={formatDate}
+                                />
+                            ))
+                        )}
+                    </tbody>
+                </table>
+            </div>
+
+            {/* 分页 */}
+            {totalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-500">
+                    <span>
+                        第 {start + 1}-{Math.min(start + pageSize, filteredList.length)} 条，共 {filteredList.length} 条
+                    </span>
+                    <div className="flex items-center gap-1">
+                        <button
+                            type="button"
+                            disabled={currentPage <= 1}
+                            onClick={() => setCurrentPage((p: number) => p - 1)}
+                            className="px-2.5 py-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                            上一页
+                        </button>
+                        <span className="px-3 text-slate-600">
+                            {currentPage} / {totalPages}
+                        </span>
+                        <button
+                            type="button"
+                            disabled={currentPage >= totalPages}
+                            onClick={() => setCurrentPage((p: number) => p + 1)}
+                            className="px-2.5 py-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                            下一页
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/** 单行 + 展开详情 */
+function CaseRow({
+    row,
+    colCount,
+    selected,
+    expanded,
+    onToggleSelect,
+    onToggleExpand,
+    onDelete,
+    formatDate,
+}: {
+    row: TestCase;
+    colCount: number;
+    selected: boolean;
+    expanded: boolean;
+    onToggleSelect: (checked: boolean) => void;
+    onToggleExpand: () => void;
+    onDelete: () => void;
+    formatDate: (iso: string) => string;
+}) {
+    const priorityColor: Record<string, string> = {
+        P0: 'bg-red-100 text-red-700',
+        P1: 'bg-orange-100 text-orange-700',
+        P2: 'bg-blue-100 text-blue-700',
+        P3: 'bg-slate-100 text-slate-600',
+    };
+
+    return (
+        <>
+            <tr className="border-t border-slate-100 hover:bg-slate-50">
+                <td className="p-3">
+                    <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={(e) => onToggleSelect(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300"
+                    />
+                </td>
+                <td className="p-3">
+                    {row.platformNote ? (
+                        <span className="px-2 py-1 rounded text-xs font-medium bg-indigo-100 text-indigo-700">
+                            {row.platformNote}
+                        </span>
+                    ) : (
+                        <span className="text-slate-300">—</span>
+                    )}
+                </td>
+                <td className="p-3 text-slate-600 whitespace-nowrap">{row.module || '—'}</td>
+                <td className="p-3 font-mono text-slate-700 whitespace-nowrap">{row.caseId}</td>
+                <td className="p-3 text-slate-800 max-w-xs truncate" title={row.title}>{row.title}</td>
+                <td className="p-3">
+                    <span className={`px-2 py-1 rounded text-xs font-medium ${priorityColor[row.priority] || 'bg-slate-100 text-slate-600'}`}>
+                        {row.priority}
+                    </span>
+                </td>
+                <td className="p-3">
+                    <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded text-xs">{row.caseType}</span>
+                </td>
+                <td className="p-3 text-slate-500 whitespace-nowrap">{formatDate(row.createdAt)}</td>
+                <td className="p-3">
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={onToggleExpand}
+                            className="text-blue-600 hover:underline text-xs"
+                        >
+                            {expanded ? '收起' : '查看'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onDelete}
+                            className="text-xs text-rose-600 hover:underline"
+                        >
+                            删除
+                        </button>
+                    </div>
+                </td>
+            </tr>
+            {expanded && (
+                <tr>
+                    <td colSpan={colCount} className="bg-slate-50 border-t border-slate-200 px-6 py-4 text-sm">
+                        <div className="space-y-3">
+                            {row.precondition && (
+                                <div>
+                                    <div className="mb-1 font-medium text-slate-600">前置条件</div>
+                                    <div className="whitespace-pre-wrap break-all text-slate-700">{row.precondition}</div>
+                                </div>
+                            )}
+                            {row.steps && (
+                                <div>
+                                    <div className="mb-1 font-medium text-slate-600">测试步骤</div>
+                                    <div className="whitespace-pre-wrap break-all text-slate-700">{row.steps}</div>
+                                </div>
+                            )}
+                            {row.testData && (
+                                <div>
+                                    <div className="mb-1 font-medium text-slate-600">测试数据</div>
+                                    <div className="whitespace-pre-wrap break-all text-slate-700">{row.testData}</div>
+                                </div>
+                            )}
+                            {row.expectedResult && (
+                                <div>
+                                    <div className="mb-1 font-medium text-slate-600">预期结果</div>
+                                    <div className="whitespace-pre-wrap break-all text-slate-700">{row.expectedResult}</div>
+                                </div>
+                            )}
+                        </div>
+                    </td>
+                </tr>
+            )}
+        </>
     );
 }

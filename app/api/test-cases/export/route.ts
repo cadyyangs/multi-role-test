@@ -8,9 +8,20 @@ import * as XLSX from 'xlsx';
 export async function GET(request: NextRequest) {
     try {
         const { searchParams } = new URL(request.url);
+        const ids = searchParams.get('ids');
         const moduleFilter = searchParams.get('module');
+        const platformFilter = searchParams.get('platform');
+        const caseTypeFilter = searchParams.get('caseType');
 
-        const where = moduleFilter ? { module: moduleFilter } : {};
+        const where: Record<string, unknown> = {};
+        if (ids) {
+            where.id = { in: ids.split(',') };
+        } else {
+            if (moduleFilter) where.module = moduleFilter;
+            if (platformFilter) where.platformNote = platformFilter;
+            if (caseTypeFilter) where.caseType = caseTypeFilter;
+        }
+
         const list = await prisma.testCase.findMany({
             where,
             orderBy: [{ module: 'asc' }, { caseId: 'asc' }],

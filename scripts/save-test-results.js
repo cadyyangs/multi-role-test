@@ -132,7 +132,7 @@ async function main() {
     const updateOptions = {
       hostname: 'localhost',
       port: 3000,
-      path: `/api/test-runs/${testResults.runId}`,
+      path: `/api/test-runs/${encodeURIComponent(testResults.runId)}`,
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json'
@@ -226,7 +226,7 @@ async function main() {
               {
                 tag: 'button',
                 text: { tag: 'plain_text', content: '查看详细报告' },
-                url: `${QUALITY_HUB_URL}/test-runs/${testResults.runId}`,
+                url: `${QUALITY_HUB_URL}/test-runs/${encodeURIComponent(testResults.runId)}`,
                 type: 'primary'
               }
             ]
@@ -305,7 +305,7 @@ async function main() {
     console.log('\n' + '='.repeat(60));
     console.log('✅ 测试结果保存完成');
     console.log('='.repeat(60));
-    console.log(`\n📊 查看结果：${QUALITY_HUB_URL}/test-runs/${testResults.runId}`);
+    console.log(`\n📊 查看结果：${QUALITY_HUB_URL}/test-runs/${encodeURIComponent(testResults.runId)}`);
     
   } catch (error) {
     console.error('\n❌ 保存失败:', error.message);

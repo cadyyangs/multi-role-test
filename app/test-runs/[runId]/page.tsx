@@ -1,27 +1,39 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 
 export default function TestRunDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const [testRun, setTestRun] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [expandedErrors, setExpandedErrors] = useState<{[key: string]: boolean}>({});
 
   useEffect(() => {
-    fetch(`/api/test-runs/${params.runId}`)
+    const id = normalizeRunIdFromRouteParam(params.runId as string | string[] | undefined);
+    // 与 /test-runs/create 区分：历史链接 /test-runs/new 曾被 [runId] 误匹配为 runId=new
+    if (id === 'new') {
+      router.replace('/test-runs/create');
+      return;
+    }
+    if (!id) {
+      setLoading(false);
+      return;
+    }
+    fetch(`/api/test-runs/${encodeURIComponent(id)}`)
       .then((res) => res.json())
       .then((data) => {
-        setTestRun(data.testRun);
+        setTestRun(data.testRun ?? null);
         setLoading(false);
       })
       .catch((err) => {
         console.error('Failed to load test run:', err);
         setLoading(false);
       });
-  }, [params.runId]);
+  }, [params.runId, router]);
 
   const toggleError = (id: string) => {
     setExpandedErrors(prev => ({
