@@ -140,7 +140,7 @@ function buildTestNotificationCard(data: TestRunNotification): FeishuCard {
           tag: 'plain_text',
           content: '查看详细报告'
         },
-        url: `${qualityHubUrl}/test-runs/${data.runId}`,
+        url: `${qualityHubUrl}/test-runs/${encodeURIComponent(data.runId)}`,
         type: 'primary'
       }
     ]

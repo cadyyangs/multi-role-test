@@ -37,10 +37,11 @@ const FEISHU_WEBHOOK = process.env.FEISHU_WEBHOOK;
 const FEISHU_RECEIVERS = process.env.FEISHU_RECEIVERS;
 const FEISHU_ENABLED = process.env.FEISHU_ENABLED !== 'false';
 
-// 生成运行 ID
+// 生成运行 ID（与 Web 新建测试一致：YYYY-MM-DD HH:mm:ss）
 function generateRunId() {
   const now = new Date();
-  return now.toISOString().replace(/[:.]/g, '').slice(0, 15);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
 // 创建测试执行记录
@@ -73,7 +74,7 @@ async function createTestRun(runId, options) {
 // 更新测试执行结果
 async function updateTestRun(runId, result) {
   try {
-    const response = await fetch(`${QUALITY_HUB_URL}/api/test-runs/${runId}`, {
+    const response = await fetch(`${QUALITY_HUB_URL}/api/test-runs/${encodeURIComponent(runId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(result),
@@ -381,7 +382,7 @@ function buildNotificationCard(data) {
       {
         tag: 'button',
         text: { tag: 'plain_text', content: '查看详细报告' },
-        url: `${QUALITY_HUB_URL}/test-runs/${data.runId}`,
+        url: `${QUALITY_HUB_URL}/test-runs/${encodeURIComponent(data.runId)}`,
         type: 'primary'
       }
     ]
@@ -502,7 +503,7 @@ async function main() {
     console.log('\n' + '='.repeat(60));
     console.log('✅ 质量回归测试完成');
     console.log('='.repeat(60));
-    console.log(`\n📊 查看结果：${QUALITY_HUB_URL}/test-runs/${runId}`);
+    console.log(`\n📊 查看结果：${QUALITY_HUB_URL}/test-runs/${encodeURIComponent(runId)}`);
     
     process.exit(executionResult.success ? 0 : 1);
   } catch (error) {

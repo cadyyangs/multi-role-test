@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
+import { tryFinalizeStuckRun } from '@/lib/test-run-stale';
+import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 
 const prisma = new PrismaClient();
+
+function resolveRunId(params: { runId: string }): string {
+    const raw = params.runId;
+    const normalized = normalizeRunIdFromRouteParam(raw);
+    return normalized || raw;
+}
 
 // GET /api/test-runs/[runId] - 获取单次执行详情
 export async function GET(
@@ -9,8 +17,9 @@ export async function GET(
   { params }: { params: { runId: string } }
 ) {
   try {
-    const testRun = await prisma.testRun.findUnique({
-      where: { runId: params.runId },
+    const runId = resolveRunId(params);
+    let testRun = await prisma.testRun.findUnique({
+      where: { runId },
       include: {
         results: {
           orderBy: { createdAt: 'asc' },
@@ -20,15 +29,57 @@ export async function GET(
         },
       },
     });
-    
+
+    if (!testRun && params.runId !== runId) {
+      testRun = await prisma.testRun.findUnique({
+        where: { runId: params.runId },
+        include: {
+          results: {
+            orderBy: { createdAt: 'asc' },
+            include: {
+              testCase: true,
+            },
+          },
+        },
+      });
+    }
+
     if (!testRun) {
       return NextResponse.json(
         { error: 'Test run not found' },
         { status: 404 }
       );
     }
-    
-    return NextResponse.json({ testRun });
+
+    const effectiveRunId = testRun.runId;
+
+    const fixed = await tryFinalizeStuckRun(prisma, effectiveRunId);
+    const current = fixed
+      ? await prisma.testRun.findUnique({
+            where: { runId: effectiveRunId },
+            include: {
+                results: {
+                    orderBy: { createdAt: 'asc' },
+                    include: {
+                        testCase: true,
+                    },
+                },
+            },
+        })
+      : testRun;
+    if (!current) {
+      return NextResponse.json(
+        { error: 'Test run not found' },
+        { status: 404 }
+      );
+    }
+
+    const status =
+      current.status === 'success' && current.totalCases === 0
+        ? 'failure'
+        : current.status;
+
+    return NextResponse.json({ testRun: { ...current, status } });
   } catch (error) {
     console.error('Failed to fetch test run:', error);
     return NextResponse.json(
@@ -44,6 +95,7 @@ export async function PATCH(
   { params }: { params: { runId: string } }
 ) {
   try {
+    const runId = resolveRunId(params);
     const body = await request.json();
     const { 
       status, 
@@ -68,7 +120,12 @@ export async function PATCH(
       passRate,
       summary,
     };
-    
+
+    // 测试结果为 0 条时状态应为失败
+    if (totalCases !== undefined && totalCases === 0) {
+      updateData.status = 'failure';
+    }
+
     // 可选更新平台和任务名称
     if (platform !== undefined) {
       updateData.platform = platform;
@@ -76,12 +133,12 @@ export async function PATCH(
     if (taskName !== undefined) {
       updateData.taskName = taskName;
     }
-    
+
     const testRun = await prisma.testRun.update({
-      where: { runId: params.runId },
+      where: { runId },
       data: updateData,
     });
-    
+
     return NextResponse.json({ testRun });
   } catch (error) {
     console.error('Failed to update test run:', error);
@@ -98,8 +155,9 @@ export async function DELETE(
   { params }: { params: { runId: string } }
 ) {
   try {
+    const runId = resolveRunId(params);
     await prisma.testRun.delete({
-      where: { runId: params.runId },
+      where: { runId },
     });
     
     return NextResponse.json({ success: true });

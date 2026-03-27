@@ -1,8 +1,11 @@
 /**
  * 测试用例 API：列表（支持模块筛选）、创建、批量导入
+ * 平台字段自动从标题【xxx】提取，无需手动填写
  */
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { extractPlatformFromTitle, guessPlatformFromCaseMeta } from '@/lib/platform-extract';
+import { inferPathFromModuleAndCaseId } from '@/lib/playwright-runner';
 
 export async function GET(request: Request) {
     try {
@@ -38,18 +41,31 @@ export async function POST(request: Request) {
                 );
             }
             const created = await prisma.testCase.createMany({
-                data: cases.map((c) => ({
-                    caseId: c.caseId,
-                    module: c.module,
-                    title: c.title,
-                    priority: c.priority,
-                    caseType: c.caseType,
-                    precondition: c.precondition ?? null,
-                    steps: c.steps ?? null,
-                    testData: c.testData ?? null,
-                    expectedResult: c.expectedResult ?? null,
-                    platformNote: c.platformNote ?? null,
-                })),
+                data: cases.map((c) => {
+                    let steps = c.steps ?? null;
+                    if (!steps) {
+                        const inferred = inferPathFromModuleAndCaseId(
+                            c.module,
+                            c.caseId,
+                            guessPlatformFromCaseMeta(c.title, c.platformNote ?? null),
+                        );
+                        if (inferred) {
+                            steps = JSON.stringify({ automation: { path: inferred } });
+                        }
+                    }
+                    return {
+                        caseId: c.caseId,
+                        module: c.module,
+                        title: c.title,
+                        priority: c.priority,
+                        caseType: c.caseType,
+                        precondition: c.precondition ?? null,
+                        steps,
+                        testData: c.testData ?? null,
+                        expectedResult: c.expectedResult ?? null,
+                        platformNote: extractPlatformFromTitle(c.title) ?? c.platformNote ?? null,
+                    };
+                }),
             });
             return NextResponse.json({ success: true, count: created.count });
         }
@@ -74,6 +90,18 @@ export async function POST(request: Request) {
             );
         }
 
+        let resolvedSteps: string | null = typeof steps === 'object' ? JSON.stringify(steps) : steps ?? null;
+        if (!resolvedSteps) {
+            const inferred = inferPathFromModuleAndCaseId(
+                module,
+                caseId,
+                guessPlatformFromCaseMeta(title, platformNote ?? null),
+            );
+            if (inferred) {
+                resolvedSteps = JSON.stringify({ automation: { path: inferred } });
+            }
+        }
+
         const created = await prisma.testCase.create({
             data: {
                 caseId,
@@ -82,10 +110,10 @@ export async function POST(request: Request) {
                 priority,
                 caseType,
                 precondition: precondition ?? null,
-                steps: typeof steps === 'object' ? JSON.stringify(steps) : steps ?? null,
+                steps: resolvedSteps,
                 testData: testData ?? null,
                 expectedResult: expectedResult ?? null,
-                platformNote: platformNote ?? null,
+                platformNote: extractPlatformFromTitle(title) ?? platformNote ?? null,
             },
         });
         return NextResponse.json(created);

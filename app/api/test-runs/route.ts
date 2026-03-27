@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
+import {
+    tryFinalizeStuckRun,
+    STALE_FAST_ZERO_MS,
+    STUCK_RUNNING_MS,
+} from '@/lib/test-run-stale';
+import { inferPlatformFromTaskName } from '@/lib/platform-extract';
 
 const prisma = new PrismaClient();
 
@@ -12,6 +18,8 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status');
     const platform = searchParams.get('platform');
     
+    const testType = searchParams.get('testType');
+
     const where: any = {};
     if (environment) {
       where.environment = environment;
@@ -22,23 +30,56 @@ export async function GET(request: NextRequest) {
     if (platform) {
       where.platform = platform;
     }
+    if (testType) {
+      where.testType = testType;
+    }
     
-    const runs = await prisma.testRun.findMany({
+    const stuckCandidates = await prisma.testRun.findMany({
+      where: {
+        status: 'running',
+        endTime: null,
+        OR: [
+          { startTime: { lt: new Date(Date.now() - STUCK_RUNNING_MS) } },
+          {
+            AND: [
+              { startTime: { lt: new Date(Date.now() - STALE_FAST_ZERO_MS) } },
+              { totalCases: 0 },
+              { passedCases: 0 },
+              { failedCases: 0 },
+            ],
+          },
+        ],
+      },
+      select: { runId: true },
+    });
+    if (stuckCandidates.length > 0) {
+      await Promise.all(
+        stuckCandidates.map((r) => tryFinalizeStuckRun(prisma, r.runId)),
+      );
+    }
+
+    const runsFresh = await prisma.testRun.findMany({
       where,
       orderBy: { startTime: 'desc' },
       take: limit,
       include: {
         _count: {
-          select: { results: true }
-        }
-      }
+          select: { results: true },
+        },
+      },
     });
-    
-    return NextResponse.json({ 
-      runs: runs.map(run => ({
-        ...run,
-        passRate: run.passRate || 0,
-      }))
+
+    return NextResponse.json({
+      runs: runsFresh.map((run) => {
+        const passRate = run.passRate || 0;
+        const rowStatus =
+          run.status === 'success' && run.totalCases === 0 ? 'failure' : run.status;
+        return {
+          ...run,
+          passRate,
+          status: rowStatus,
+        };
+      }),
     });
   } catch (error) {
     console.error('Failed to fetch test runs:', error);
@@ -54,6 +95,10 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { runId, platform, taskName, environment, testType, triggerType } = body;
+
+    const explicitPlatform = typeof platform === 'string' && platform.trim() ? platform.trim() : null;
+    const resolvedPlatform =
+      explicitPlatform || (taskName ? inferPlatformFromTaskName(String(taskName)) : null);
     
     if (!runId) {
       return NextResponse.json(
@@ -65,7 +110,7 @@ export async function POST(request: NextRequest) {
     const testRun = await prisma.testRun.create({
       data: {
         runId,
-        platform: platform || null,
+        platform: resolvedPlatform,
         taskName: taskName || null,
         environment: environment || 'test',
         testType: testType || 'ui',

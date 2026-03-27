@@ -4,6 +4,8 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { extractPlatformFromTitle, guessPlatformFromCaseMeta } from '@/lib/platform-extract';
+import { inferPathFromModuleAndCaseId } from '@/lib/playwright-runner';
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const OPENAI_API_BASE = process.env.OPENAI_API_BASE || 'https://api.openai.com';
@@ -85,7 +87,7 @@ function buildSystemPrompt(options?: {
 1. 单次不少于 15 条用例，覆盖功能/异常/边界/性能/兼容性/安全/稳定性
 2. P0 须含异常回滚或点数返点场景
 3. 价格/库存类预期结果须体现三端验证
-4. 平台差异在 platformNote 标注（仅淘宝、抖音特有、京东限制等）
+4. platformNote 留空（系统自动从标题【xxx】提取平台）
 5. 用例 ID：\`[模块]-[功能]-[序号]\`；标题：\`场景-操作（测试点）-预期结果\`
 
 ${scopeHint ? scopeHint + '\n' : ''}${platformHint ? platformHint + '\n' : ''}${reqHint}
@@ -104,7 +106,7 @@ ${scopeHint ? scopeHint + '\n' : ''}${platformHint ? platformHint + '\n' : ''}${
     "title": "场景-操作（测试点）-预期结果",
     "priority": "P0|P1|P2|P3",
     "caseType": "功能|异常|边界|性能|兼容性|安全|稳定性|并发测试",
-    "platformNote": "平台标注（如有，如：仅淘宝、抖音特有）"
+    "platformNote": ""
   }
 ]`;
 }
@@ -164,9 +166,10 @@ export async function POST(request: NextRequest) {
         }
 
         const body = await request.json();
-        const { inputType, content, options } = body as {
+        const { inputType, content, images, options } = body as {
             inputType: 'confluence' | 'image' | 'description';
             content: string;
+            images?: string[];
             options?: {
                 scope?: 'function' | 'integration' | 'e2e' | 'regression';
                 platforms?: string[];
@@ -175,17 +178,19 @@ export async function POST(request: NextRequest) {
             };
         };
 
-        if (!inputType || !content) {
+        if (!inputType || (!content && !(images?.length))) {
             return NextResponse.json(
                 { error: '缺少 inputType 或 content' },
                 { status: 400 }
             );
         }
 
+        const hasImages = Array.isArray(images) && images.length > 0;
+
         const systemPrompt = buildSystemPrompt({
             scope: options?.scope,
             platforms: options?.platforms,
-            needRequirementAnalysis: options?.needRequirementAnalysis ?? (inputType === 'confluence' || inputType === 'image'),
+            needRequirementAnalysis: options?.needRequirementAnalysis ?? (inputType === 'confluence' || inputType === 'image' || hasImages),
         });
 
         let inputText = '';
@@ -227,6 +232,16 @@ export async function POST(request: NextRequest) {
                     { type: 'image_url', image_url: { url: content } },
                 ],
             });
+        } else if (hasImages) {
+            const parts: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [];
+            const prompt = inputText
+                ? `根据以下功能描述和截图生成测试用例，输出 JSON 数组：\n\n${inputText}`
+                : '根据以下截图内容生成测试用例，输出 JSON 数组：';
+            parts.push({ type: 'text', text: prompt });
+            for (const img of images!) {
+                parts.push({ type: 'image_url', image_url: { url: img } });
+            }
+            messages.push({ role: 'user', content: parts });
         } else {
             messages.push({
                 role: 'user',
@@ -251,7 +266,7 @@ export async function POST(request: NextRequest) {
                     Authorization: `Bearer ${OPENAI_API_KEY}`,
                 },
                 body: JSON.stringify({
-                    model: inputType === 'image' ? visionModel : textModel,
+                    model: (inputType === 'image' || hasImages) ? visionModel : textModel,
                     messages,
                     temperature: 0.3,
                 }),
@@ -292,19 +307,32 @@ export async function POST(request: NextRequest) {
         }
 
         const created = await prisma.testCase.createMany({
-            data: cases.map((c) => ({
-                caseId: c.caseId,
-                module: c.module,
-                title: c.title,
-                priority: c.priority,
-                caseType: c.caseType,
-                precondition: c.precondition ?? null,
-                steps: c.steps ?? null,
-                testData: c.testData ?? null,
-                expectedResult: c.expectedResult ?? null,
-                platformNote: c.platformNote ?? null,
-                source: 'LLM 生成（/test-case 规范）',
-            })),
+            data: cases.map((c) => {
+                let steps = c.steps ?? null;
+                if (!steps) {
+                    const inferred = inferPathFromModuleAndCaseId(
+                        c.module,
+                        c.caseId,
+                        guessPlatformFromCaseMeta(c.title, c.platformNote ?? null),
+                    );
+                    if (inferred) {
+                        steps = JSON.stringify({ automation: { path: inferred } });
+                    }
+                }
+                return {
+                    caseId: c.caseId,
+                    module: c.module,
+                    title: c.title,
+                    priority: c.priority,
+                    caseType: c.caseType,
+                    precondition: c.precondition ?? null,
+                    steps,
+                    testData: c.testData ?? null,
+                    expectedResult: c.expectedResult ?? null,
+                    platformNote: extractPlatformFromTitle(c.title) ?? c.platformNote ?? null,
+                    source: 'LLM 生成（/test-case 规范）',
+                };
+            }),
         });
 
         return NextResponse.json({

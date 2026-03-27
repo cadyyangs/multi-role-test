@@ -1,9 +1,127 @@
+/**
+ * Playwright 自动化执行：内置用例 + 库内用例（steps / 模块路径推断）
+ * 浏览器需显式配置代理（见 getPlaywrightProxyFromEnv），否则在 Clash fake-ip 环境下会直连失败
+ */
 import { chromium, Browser, Page, BrowserContext } from 'playwright';
+import type { BrowserContextOptions } from 'playwright';
 import { PrismaClient } from '@/generated/prisma';
+import { sanitizeRunIdForFilePath } from '@/lib/test-run-id';
+import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
 import * as path from 'path';
 import * as fs from 'fs';
 
 const prisma = new PrismaClient();
+
+const GOTO_TIMEOUT_MS = Number(process.env.PLAYWRIGHT_GOTO_TIMEOUT_MS) || 60000;
+
+/** SPA 站点 networkidle 易挂起；默认 load，可通过 PLAYWRIGHT_GOTO_WAIT_UNTIL 覆盖 */
+function getGotoOptions(): { waitUntil: 'load' | 'domcontentloaded' | 'networkidle' | 'commit'; timeout: number } {
+  const w = process.env.PLAYWRIGHT_GOTO_WAIT_UNTIL?.trim();
+  const allowed = new Set(['load', 'domcontentloaded', 'networkidle', 'commit']);
+  const waitUntil = (w && allowed.has(w) ? w : 'load') as 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
+  return { waitUntil, timeout: GOTO_TIMEOUT_MS };
+}
+
+/**
+ * Chromium 不继承 Node 的 HTTPS_PROXY；解析后传给 chromium.launch({ proxy })（HTTPS 走 CONNECT 时比仅写在 newContext 更稳）
+ * 优先级：PLAYWRIGHT_PROXY > PLAYWRIGHT_SOCKS_PROXY > HTTPS_PROXY > HTTP_PROXY
+ * PLAYWRIGHT_SOCKS_PROXY 示例：socks5://127.0.0.1:7890（FlClash 混合口常对 SOCKS 更友好）
+ */
+/**
+ * 无代理账号密码时，用 Chromium 原生 --proxy-server（部分环境比仅依赖 launch.proxy 更稳）
+ * 需强制走 Playwright API 时设 PLAYWRIGHT_PROXY_USE_PLAYWRIGHT_API=1
+ */
+function buildChromiumLaunchOptions(proxy: BrowserContextOptions['proxy'] | undefined): Parameters<
+  typeof chromium.launch
+>[0] {
+  const baseArgs = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-accelerated-2d-canvas',
+    '--disable-gpu',
+    '--disable-quic',
+  ];
+  const extra =
+    process.env.PLAYWRIGHT_CHROME_EXTRA_ARGS?.split(/\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean) ?? [];
+  const useSystemChrome =
+    process.env.PLAYWRIGHT_USE_SYSTEM_CHROME === '1' ||
+    process.env.PLAYWRIGHT_USE_SYSTEM_CHROME === 'true';
+  const forcePlaywrightProxy =
+    process.env.PLAYWRIGHT_PROXY_USE_PLAYWRIGHT_API === '1' ||
+    process.env.PLAYWRIGHT_PROXY_USE_PLAYWRIGHT_API === 'true';
+  const useChromeProxyFlag =
+    proxy &&
+    !forcePlaywrightProxy &&
+    !proxy.username &&
+    !proxy.password;
+
+  const args = [...baseArgs, ...extra];
+  if (proxy && useChromeProxyFlag) {
+    args.push(`--proxy-server=${proxy.server}`);
+  }
+
+  const opts: Parameters<typeof chromium.launch>[0] = {
+    headless: process.env.PLAYWRIGHT_HEADED === '1' || process.env.PLAYWRIGHT_HEADED === 'true' ? false : true,
+    args,
+    ...(useSystemChrome ? { channel: 'chrome' as const } : {}),
+    ...(proxy && !useChromeProxyFlag ? { proxy } : {}),
+  };
+  return opts;
+}
+
+/** 将网络类错误附上可操作的排查说明（写入 DB，详情页可见） */
+function augmentNetworkErrorMessage(raw: string): string {
+  if (!raw) {
+    return raw;
+  }
+  const isNet =
+    raw.includes('ERR_CONNECTION_CLOSED') ||
+    raw.includes('ERR_CONNECTION_RESET') ||
+    raw.includes('ERR_SSL') ||
+    raw.includes('ERR_TUNNEL') ||
+    raw.includes('net::ERR');
+  if (!isNet) {
+    return raw;
+  }
+  return `${raw}\n\n【排查】多为本机出网/代理未生效。请确认：1）FlClash 已开启且端口与 .env.local 中 PLAYWRIGHT_PROXY 一致；2）可尝试 http://127.0.0.1:端口 替代 socks5；3）设 PLAYWRIGHT_USE_SYSTEM_CHROME=1 使用本机 Chrome；4）重启 yarn dev 使环境变量生效。`;
+}
+
+function getPlaywrightProxyFromEnv(): BrowserContextOptions['proxy'] | undefined {
+  const disable = process.env.PLAYWRIGHT_DISABLE_PROXY === '1' || process.env.PLAYWRIGHT_DISABLE_PROXY === 'true';
+  if (disable) {
+    return undefined;
+  }
+  const raw = (
+    process.env.PLAYWRIGHT_PROXY ||
+    process.env.PLAYWRIGHT_SOCKS_PROXY ||
+    process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    ''
+  ).trim();
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const normalized = raw.includes('://') ? raw : `http://${raw}`;
+    const u = new URL(normalized);
+    const port = u.port || (u.protocol === 'https:' ? '443' : u.protocol === 'socks5:' ? '1080' : '80');
+    const server = `${u.protocol}//${u.hostname}:${port}`;
+    const proxy: NonNullable<BrowserContextOptions['proxy']> = { server };
+    if (u.username) {
+      proxy.username = decodeURIComponent(u.username);
+    }
+    if (u.password) {
+      proxy.password = decodeURIComponent(u.password);
+    }
+    return proxy;
+  } catch {
+    console.warn('[playwright] 无法解析代理地址，已忽略:', raw);
+    return undefined;
+  }
+}
 
 export interface TestExecutionConfig {
   runId: string;
@@ -11,6 +129,14 @@ export interface TestExecutionConfig {
   taskName: string | null;
   environment: string;
   testType: string;
+  /**
+   * 从 /api/test-cases 勾选的 caseId 列表；不传或空数组则沿用内置 TEST_CASES（按 testType 筛选）
+   */
+  selectedCaseIds?: string[];
+  /**
+   * 任务来源：勾选执行 → library；默认内置套件 → builtin（写入 summary，供趋势按「库内任务」聚合）
+   */
+  caseSource?: 'library' | 'builtin';
 }
 
 export interface TestResult {
@@ -23,19 +149,19 @@ export interface TestResult {
   screenshotPath?: string;
 }
 
-// 平台配置映射
+// 平台配置映射（jd / jd-micro 由 resolvePlatformConfig 解析，见 PLAYWRIGHT_JD_BASE_URL）
 const PLATFORM_CONFIGS: Record<string, { baseUrl: string; loginUrl: string }> = {
   douyin: {
     baseUrl: 'https://fx.huanleguang.com',
     loginUrl: 'https://fx.huanleguang.com/account/login',
   },
   jd: {
-    baseUrl: 'https://gsp.huanleguang.com',
-    loginUrl: 'https://gsp.huanleguang.com/account/login',
+    baseUrl: 'https://jingdong-dev.huanleguang.com',
+    loginUrl: 'https://jingdong-dev.huanleguang.com/account/login',
   },
   'jd-micro': {
-    baseUrl: 'https://gsp.huanleguang.com',
-    loginUrl: 'https://gsp.huanleguang.com/account/login',
+    baseUrl: 'https://jingdong-dev.huanleguang.com',
+    loginUrl: 'https://jingdong-dev.huanleguang.com/account/login',
   },
   wechat: {
     baseUrl: 'https://xg.huanleguang.com',
@@ -51,8 +177,165 @@ const PLATFORM_CONFIGS: Record<string, { baseUrl: string; loginUrl: string }> = 
   },
 };
 
-// 默认 Bearer Token（应从环境变量读取）
-const DEFAULT_BEARER_TOKEN = process.env.PLAYWRIGHT_AUTH_TOKEN || 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhaSI6IjEiLCJhdWQiOiJkb3VkaWFuIiwiaXNzIjoiZG91ZGlhbiIsImlpIjoiMSIsInN1YiI6InVuaW9uIiwiaWF0IjoxNzcyNDQ1Mzk5LCJuYmYiOjE3NzI0NDUzOTksImV4dHJhIjp7ImxvZ2luX2Zyb20iOiJhZG1pbiIsIm9yZ19pZCI6IiIsIm9yZ19jb2RlIjoiIiwibWFpbl91c2VyX2lkIjoiIiwiYWRtaW4iOiJcdTZjOTBcdTZjNTAifSwiZXhwIjoxNzc2ODIyNzMwLCJqdGkiOiI2OWE1NWVkNzBjYzgxIn0.xgjUiktpjYJayIOPCr8ClcgN0lYtm3pTVzzQXctP6E8';
+/**
+ * 京东/京东微应用：默认 jingdong-dev；线上 gsp 可设 PLAYWRIGHT_JD_BASE_URL=https://gsp.huanleguang.com
+ */
+function resolvePlatformConfig(platform: string): { baseUrl: string; loginUrl: string } {
+  const p = platform || 'douyin';
+  if (p === 'jd' || p === 'jd-micro') {
+    const base = (
+      process.env.PLAYWRIGHT_JD_BASE_URL?.trim() ||
+      PLATFORM_CONFIGS[p]?.baseUrl ||
+      'https://jingdong-dev.huanleguang.com'
+    ).replace(/\/$/, '');
+    const login =
+      process.env.PLAYWRIGHT_JD_LOGIN_URL?.trim() || `${base}/account/login`;
+    return { baseUrl: base, loginUrl: login };
+  }
+  return PLATFORM_CONFIGS[p] || PLATFORM_CONFIGS.douyin;
+}
+
+/** 京东 dev 批量改标题等页面路径（与 gsp 的 /product/batch-edit 不同） */
+const JD_MODULE_PATH_OVERRIDES: Record<string, string> = {
+  '商品管理:批量修改': '/items/update-preview',
+  '商品管理:批量改标题': '/items/update-preview',
+  '商品管理:批量改价': '/items/update-preview',
+  '商品管理:批量改库存': '/items/update-preview',
+  '批量操作:批量修改': '/items/update-preview',
+};
+
+function effectivePlatformForPathInference(platform?: string | null): string | null {
+  if (platform === 'jd' || platform === 'jd-micro') {
+    return platform;
+  }
+  if (process.env.PLAYWRIGHT_JD_PATHS_DEFAULT === '1') {
+    return 'jd';
+  }
+  const base = process.env.PLAYWRIGHT_JD_BASE_URL?.trim() || '';
+  if (base.includes('jingdong-dev')) {
+    return 'jd';
+  }
+  return null;
+}
+
+/** 内置 BATCH-001：京东 dev 域名走 /items/update-preview */
+function batchEditPathForBaseUrl(baseUrl: string): string {
+  const override = process.env.PLAYWRIGHT_JD_BATCH_PATH?.trim();
+  if (override) {
+    return override.startsWith('/') ? override : `/${override}`;
+  }
+  try {
+    const h = new URL(baseUrl).hostname;
+    if (h.includes('jingdong-dev')) {
+      return '/items/update-preview';
+    }
+  } catch {
+    /* ignore */
+  }
+  return '/product/batch-edit';
+}
+
+/** 内置兜底 JWT（aud=doudian）；未配置环境变量时使用。京东任务请配置 PLAYWRIGHT_AUTH_TOKEN_JD */
+const HARDCODED_FALLBACK_DOUYIN_JWT =
+  'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhaSI6IjEiLCJhdWQiOiJkb3VkaWFuIiwiaXNzIjoiZG91ZGlhbiIsImlpIjoiMSIsInN1YiI6InVuaW9uIiwiaWF0IjoxNzcyNDQ1Mzk5LCJuYmYiOjE3NzI0NDUzOTksImV4dHJhIjp7ImxvZ2luX2Zyb20iOiJhZG1pbiIsIm9yZ19pZCI6IiIsIm9yZ19jb2RlIjoiIiwibWFpbl91c2VyX2lkIjoiIiwiYWRtaW4iOiJcdTZjOTBcdTZjNTAifSwiZXhwIjoxNzc2ODIyNzMwLCJqdGkiOiI2OWE1NWVkNzBjYzgxIn0.xgjUiktpjYJayIOPCr8ClcgN0lYtm3pTVzzQXctP6E8';
+
+/**
+ * 按测试任务平台选择 authorization Bearer（纯 token，不含 Bearer 前缀）
+ * 京东/稿定商品 gsp：优先 PLAYWRIGHT_AUTH_TOKEN_JD 或 PLAYWRIGHT_GSP_AUTH_TOKEN
+ */
+function normalizeBearerValue(raw: string): string {
+  const t = raw.trim();
+  if (t.toLowerCase().startsWith('bearer ')) {
+    return t.slice(7).trim();
+  }
+  return t;
+}
+
+function getBearerTokenForPlatform(platform: string): string {
+  const jdLike = platform === 'jd' || platform === 'jd-micro';
+  if (jdLike) {
+    const jd =
+      process.env.PLAYWRIGHT_AUTH_TOKEN_JD?.trim() ||
+      process.env.PLAYWRIGHT_GSP_AUTH_TOKEN?.trim();
+    if (jd) {
+      return normalizeBearerValue(jd);
+    }
+    const generic = process.env.PLAYWRIGHT_AUTH_TOKEN?.trim();
+    if (generic) {
+      return normalizeBearerValue(generic);
+    }
+    return normalizeBearerValue(HARDCODED_FALLBACK_DOUYIN_JWT);
+  }
+  const generic = process.env.PLAYWRIGHT_AUTH_TOKEN?.trim();
+  if (generic) {
+    return normalizeBearerValue(generic);
+  }
+  return normalizeBearerValue(HARDCODED_FALLBACK_DOUYIN_JWT);
+}
+
+/**
+ * 模块与功能到页面路径的映射表
+ * 当用例既非内置脚本、steps 也无 automation JSON 时，根据 module + caseId 中的功能名自动推断目标页面
+ * key 格式：精确匹配用 "模块:功能"，默认回退用 "模块"
+ */
+const MODULE_PATH_MAP: Record<string, string> = {
+  '商品管理:批量修改': '/product/batch-edit',
+  '商品管理:商品列表': '/product/list',
+  '商品管理:商品裂变': '/product/clone',
+  '商品管理:商品克隆': '/product/clone',
+  '商品管理:一键上货': '/product/upload',
+  '商品管理:商品查询': '/product/list',
+  '商品管理:批量改标题': '/product/batch-edit',
+  '商品管理:批量改价': '/product/batch-edit',
+  '商品管理:批量改库存': '/product/batch-edit',
+  '素材管理:主图打标': '/material/watermark',
+  '素材管理:批量换图': '/material/batch-replace',
+  '素材管理:批量换主图': '/material/batch-replace',
+  '订单管理:订单列表': '/order/list',
+  '批量操作:批量修改': '/product/batch-edit',
+  '多店铺:商品同步': '/shop/sync',
+
+  '商品管理': '/product/list',
+  '素材管理': '/material/list',
+  '订单管理': '/order/list',
+  '批量操作': '/product/batch-edit',
+  '多店铺': '/shop/list',
+  '权益': '/account/rights',
+  '首页': '/',
+};
+
+/**
+ * 根据模块名和 caseId 推断自动化测试目标页面路径
+ * caseId 约定格式 "[模块]-[功能]-[序号]"，如 "商品管理-批量修改-001"
+ * 优先匹配 "模块:功能" 精确键，回退到模块默认路径
+ * platform 为 jd 时批量类走 /items/update-preview（京东 dev）；未传时若配置了 PLAYWRIGHT_JD_BASE_URL=jingdong-dev 则同 jd
+ */
+export function inferPathFromModuleAndCaseId(
+  module: string,
+  caseId: string,
+  platform?: string | null,
+): string | null {
+  const plat = effectivePlatformForPathInference(platform);
+  const pick = (key: string): string | undefined => {
+    if (plat === 'jd' || plat === 'jd-micro') {
+      const jdPath = JD_MODULE_PATH_OVERRIDES[key];
+      if (jdPath) {
+        return jdPath;
+      }
+    }
+    return MODULE_PATH_MAP[key];
+  };
+  const parts = caseId.split('-');
+  if (parts.length >= 3) {
+    const funcName = parts.slice(1, -1).join('-');
+    const exactKey = `${module}:${funcName}`;
+    const hit = pick(exactKey);
+    if (hit) {
+      return hit;
+    }
+  }
+  return pick(module) || null;
+}
 
 // 测试用例定义
 const TEST_CASES = {
@@ -62,7 +345,7 @@ const TEST_CASES = {
     caseName: '首页加载测试',
     module: '首页',
     test: async (page: Page, baseUrl: string) => {
-      await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(baseUrl, getGotoOptions());
       await page.waitForSelector('body', { timeout: 5000 });
     },
   },
@@ -72,7 +355,7 @@ const TEST_CASES = {
     caseName: '商品列表页加载',
     module: '商品管理',
     test: async (page: Page, baseUrl: string) => {
-      await page.goto(`${baseUrl}/product/list`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(`${baseUrl}/product/list`, getGotoOptions());
       await page.waitForTimeout(2000);
     },
   },
@@ -82,7 +365,8 @@ const TEST_CASES = {
     caseName: '批量修改页面访问',
     module: '批量操作',
     test: async (page: Page, baseUrl: string) => {
-      await page.goto(`${baseUrl}/product/batch-edit`, { waitUntil: 'networkidle', timeout: 30000 });
+      const path = batchEditPathForBaseUrl(baseUrl);
+      await page.goto(`${baseUrl.replace(/\/$/, '')}${path}`, getGotoOptions());
       await page.waitForTimeout(2000);
     },
   },
@@ -92,7 +376,7 @@ const TEST_CASES = {
     caseName: '订单列表页加载',
     module: '订单管理',
     test: async (page: Page, baseUrl: string) => {
-      await page.goto(`${baseUrl}/order/list`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(`${baseUrl}/order/list`, getGotoOptions());
       await page.waitForTimeout(2000);
     },
   },
@@ -102,46 +386,212 @@ const TEST_CASES = {
     caseName: '素材管理页加载',
     module: '素材管理',
     test: async (page: Page, baseUrl: string) => {
-      await page.goto(`${baseUrl}/material/list`, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(`${baseUrl}/material/list`, getGotoOptions());
       await page.waitForTimeout(2000);
     },
   },
 };
 
+/** 可执行的 UI 步骤（内置或 steps JSON 解析） */
+type RunnableCase = {
+  caseId: string;
+  caseName: string;
+  module: string;
+  run: (page: Page, baseUrl: string) => Promise<void>;
+};
+
+/**
+ * 从 TestCase.steps 解析自动化路径（JSON）
+ * 约定：{"automation":{"path":"/product/list"}} 或 {"path":"/product/list"}
+ * path 可为相对路径（拼到 baseUrl）或完整 http(s) URL
+ */
+export function parseAutomationPathFromSteps(steps: string | null): string | null {
+  if (!steps || !steps.trim()) {
+    return null;
+  }
+  try {
+    const o = JSON.parse(steps) as Record<string, unknown>;
+    if (o.automation && typeof o.automation === 'object' && o.automation !== null) {
+      const p = (o.automation as { path?: string }).path;
+      if (typeof p === 'string' && p.trim()) {
+        return p.trim();
+      }
+    }
+    if (typeof o.path === 'string' && o.path.trim()) {
+      return o.path.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function builtinToRunnable(key: keyof typeof TEST_CASES): RunnableCase {
+  const c = TEST_CASES[key];
+  return {
+    caseId: c.caseId,
+    caseName: c.caseName,
+    module: c.module,
+    run: (page, baseUrl) => c.test(page, baseUrl),
+  };
+}
+
+async function buildRunnableCases(
+  config: TestExecutionConfig,
+): Promise<{ runnables: RunnableCase[]; skippedResults: TestResult[] }> {
+  const ids = config.selectedCaseIds;
+  if (!ids?.length) {
+    const keys = selectTestCases(config.testType);
+    return {
+      runnables: keys.map((k) => builtinToRunnable(k)),
+      skippedResults: [],
+    };
+  }
+
+  const rows = await prisma.testCase.findMany({
+    where: { caseId: { in: ids } },
+  });
+  const order = new Map(ids.map((id, i) => [id, i]));
+  rows.sort((a, b) => (order.get(a.caseId) ?? 0) - (order.get(b.caseId) ?? 0));
+
+  const out: RunnableCase[] = [];
+  const skippedResults: TestResult[] = [];
+
+  for (const caseId of ids) {
+    const row = rows.find((r) => r.caseId === caseId);
+    if (!row) {
+      skippedResults.push({
+        caseId,
+        caseName: `未找到：${caseId}`,
+        module: '—',
+        status: 'skipped',
+        durationMs: 0,
+        errorMessage: '库中不存在该 caseId，请先在 /test-cases 导入',
+      });
+      continue;
+    }
+    if (caseId in TEST_CASES) {
+      out.push(builtinToRunnable(caseId as keyof typeof TEST_CASES));
+      continue;
+    }
+    const automationPath = parseAutomationPathFromSteps(row.steps ?? null);
+    const resolvedPath =
+      automationPath ||
+      inferPathFromModuleAndCaseId(row.module, row.caseId, config.platform ?? null);
+    if (resolvedPath) {
+      out.push({
+        caseId: row.caseId,
+        caseName: row.title,
+        module: row.module,
+        run: async (page, baseUrl) => {
+          const base = baseUrl.replace(/\/$/, '');
+          const target =
+            resolvedPath.startsWith('http://') || resolvedPath.startsWith('https://')
+              ? resolvedPath
+              : `${base}${resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`}`;
+          await page.goto(target, getGotoOptions());
+          await page.waitForTimeout(1500);
+        },
+      });
+      continue;
+    }
+    skippedResults.push({
+      caseId: row.caseId,
+      caseName: row.title,
+      module: row.module,
+      status: 'skipped',
+      durationMs: 0,
+      errorMessage:
+        `模块「${row.module}」未在 MODULE_PATH_MAP 中配置路径，且 steps 无 automation JSON；请在映射表中补充或在 steps 中配置 {"automation":{"path":"/xxx"}}`,
+    });
+  }
+  return { runnables: out, skippedResults };
+}
+
+async function persistTestRunResult(runId: string, result: TestResult) {
+  let dbTestCase = await prisma.testCase.findUnique({
+    where: { caseId: result.caseId },
+  });
+
+  if (!dbTestCase) {
+    dbTestCase = await prisma.testCase.create({
+      data: {
+        caseId: result.caseId,
+        title: result.caseName,
+        module: result.module,
+        priority: 'P1',
+        caseType: '功能',
+        source: 'AI-test auto-generated',
+      },
+    });
+  }
+
+  await prisma.testResult.create({
+    data: {
+      runId,
+      caseId: result.caseId,
+      caseName: result.caseName,
+      module: result.module,
+      status: result.status,
+      durationMs: result.durationMs,
+      errorMessage: result.errorMessage || null,
+      screenshotPath: result.screenshotPath || null,
+    },
+  });
+}
+
 export async function executePlaywrightTests(config: TestExecutionConfig): Promise<TestResult[]> {
   const results: TestResult[] = [];
   const platform = config.platform || 'douyin';
-  const platformConfig = PLATFORM_CONFIGS[platform] || PLATFORM_CONFIGS.douyin;
+  const platformConfig = resolvePlatformConfig(platform);
   
   console.log(`🎭 Starting Playwright tests for ${platform} (${config.environment})`);
   console.log(`   Base URL: ${platformConfig.baseUrl}`);
   console.log(`   Run ID: ${config.runId}`);
-  
+
+  const proxy = getPlaywrightProxyFromEnv();
+  if (proxy) {
+    const viaFlag = !proxy.username && !proxy.password &&
+      (process.env.PLAYWRIGHT_PROXY_USE_PLAYWRIGHT_API !== '1' &&
+        process.env.PLAYWRIGHT_PROXY_USE_PLAYWRIGHT_API !== 'true');
+    console.log(
+      `   Proxy: ${proxy.server} (${viaFlag ? 'Chromium --proxy-server' : 'Playwright launch.proxy'})`,
+    );
+  } else {
+    console.warn(
+      '   [playwright] 未配置 PLAYWRIGHT_PROXY，访问 gsp 等域名可能因 fake-ip 直连失败',
+    );
+  }
+
+  const bearerToken = getBearerTokenForPlatform(platform);
+  const jdConfigured =
+    !!(process.env.PLAYWRIGHT_AUTH_TOKEN_JD?.trim() || process.env.PLAYWRIGHT_GSP_AUTH_TOKEN?.trim());
+  const authGenericConfigured = !!process.env.PLAYWRIGHT_AUTH_TOKEN?.trim();
+  if ((platform === 'jd' || platform === 'jd-micro') && !jdConfigured && !authGenericConfigured) {
+    console.warn(
+      '   [playwright] 京东 gsp 未配置 PLAYWRIGHT_AUTH_TOKEN_JD / PLAYWRIGHT_AUTH_TOKEN，正使用内置抖音 JWT，可能无法通过登录',
+    );
+  }
+
+  const ignoreHTTPSErrors =
+    process.env.PLAYWRIGHT_IGNORE_HTTPS_ERRORS === '1' ||
+    process.env.PLAYWRIGHT_IGNORE_HTTPS_ERRORS === 'true';
+
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
   let page: Page | null = null;
   
   try {
-    // 启动浏览器
-    browser = await chromium.launch({
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--disable-gpu',
-      ],
-    });
-    
-    // 创建浏览器上下文
-    context = await browser.newContext({
+    browser = await chromium.launch(buildChromiumLaunchOptions(proxy));
+
+    const contextOptions: BrowserContextOptions = {
       viewport: { width: 1920, height: 1080 },
       userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+      ignoreHTTPSErrors,
       storageState: {
         cookies: [{
           name: 'authorization',
-          value: `Bearer ${DEFAULT_BEARER_TOKEN}`,
+          value: `Bearer ${bearerToken}`,
           domain: new URL(platformConfig.baseUrl).hostname,
           path: '/',
           expires: Math.floor(Date.now() / 1000) + 86400 * 365,
@@ -151,55 +601,31 @@ export async function executePlaywrightTests(config: TestExecutionConfig): Promi
         }],
         origins: [],
       },
-    });
+    };
+    context = await browser.newContext(contextOptions);
     
     page = await context.newPage();
-    
-    // 根据测试类型选择要执行的测试用例
-    const casesToRun = selectTestCases(config.testType);
-    
-    // 执行每个测试用例
-    for (const testCaseKey of casesToRun) {
-      const key = testCaseKey as keyof typeof TEST_CASES;
-      if (!TEST_CASES[key]) {
-        continue;
-      }
-      const result = await runSingleTest(page, key, platformConfig.baseUrl, config.runId);
+
+    const { runnables, skippedResults } = await buildRunnableCases(config);
+
+    for (const result of skippedResults) {
       results.push(result);
-      
-      // 先创建或查找测试用例（满足外键约束）
-      let dbTestCase = await prisma.testCase.findUnique({
-        where: { caseId: result.caseId },
-      });
-      
-      if (!dbTestCase) {
-        dbTestCase = await prisma.testCase.create({
-          data: {
-            caseId: result.caseId,
-            title: result.caseName,
-            module: result.module,
-            priority: 'P1',
-            caseType: '功能',
-            source: 'AI-test auto-generated',
-          },
-        });
-      }
-      
-      // 创建测试结果
-      await prisma.testResult.create({
-        data: {
-          runId: config.runId,
-          caseId: result.caseId,
-          caseName: result.caseName,
-          module: result.module,
-          status: result.status,
-          durationMs: result.durationMs,
-          errorMessage: result.errorMessage || null,
-          screenshotPath: result.screenshotPath || null,
-        },
-      });
-      
-      console.log(`   ${result.status === 'passed' ? '✅' : '❌'} ${result.caseName} (${result.durationMs}ms)`);
+      await persistTestRunResult(config.runId, result);
+      console.log(`   ⏭️ ${result.caseName} (skipped)`);
+    }
+
+    for (const runnable of runnables) {
+      const result = await runSingleRunnable(
+        page,
+        runnable,
+        platformConfig.baseUrl,
+        config.runId,
+      );
+      results.push(result);
+      await persistTestRunResult(config.runId, result);
+      const mark =
+        result.status === 'passed' ? '✅' : result.status === 'skipped' ? '⏭️' : '❌';
+      console.log(`   ${mark} ${result.caseName} (${result.durationMs}ms)`);
     }
     
   } catch (error: any) {
@@ -239,37 +665,36 @@ function selectTestCases(testType: string): Array<keyof typeof TEST_CASES> {
   }
 }
 
-async function runSingleTest(
+async function runSingleRunnable(
   page: Page,
-  testCaseKey: keyof typeof TEST_CASES,
+  runnable: RunnableCase,
   baseUrl: string,
-  runId: string
+  runId: string,
 ): Promise<TestResult> {
-  const testCase = TEST_CASES[testCaseKey];
   const startTime = Date.now();
-  
+
   try {
-    await testCase.test(page, baseUrl);
+    await runnable.run(page, baseUrl);
     const durationMs = Date.now() - startTime;
-    
+
     return {
-      caseId: testCase.caseId,
-      caseName: testCase.caseName,
-      module: testCase.module,
+      caseId: runnable.caseId,
+      caseName: runnable.caseName,
+      module: runnable.module,
       status: 'passed',
       durationMs,
     };
   } catch (error: any) {
     const durationMs = Date.now() - startTime;
-    const screenshotPath = await captureScreenshot(page, runId, testCase.caseId);
-    
+    const screenshotPath = await captureScreenshot(page, runId, runnable.caseId);
+
     return {
-      caseId: testCase.caseId,
-      caseName: testCase.caseName,
-      module: testCase.module,
+      caseId: runnable.caseId,
+      caseName: runnable.caseName,
+      module: runnable.module,
       status: 'failed',
       durationMs,
-      errorMessage: error.message,
+      errorMessage: augmentNetworkErrorMessage(String(error.message || '')),
       screenshotPath,
     };
   }
@@ -277,7 +702,8 @@ async function runSingleTest(
 
 async function captureScreenshot(page: Page, runId: string, caseId: string): Promise<string | undefined> {
   try {
-    const screenshotDir = path.join(process.cwd(), 'screenshots', runId);
+    const dirSafe = sanitizeRunIdForFilePath(runId);
+    const screenshotDir = path.join(process.cwd(), 'screenshots', dirSafe);
     if (!fs.existsSync(screenshotDir)) {
       fs.mkdirSync(screenshotDir, { recursive: true });
     }
@@ -285,24 +711,42 @@ async function captureScreenshot(page: Page, runId: string, caseId: string): Pro
     const screenshotPath = path.join(screenshotDir, `${caseId}-error.png`);
     await page.screenshot({ path: screenshotPath, fullPage: true });
     
-    return `/screenshots/${runId}/${caseId}-error.png`;
+    return `/screenshots/${dirSafe}/${caseId}-error.png`;
   } catch (error) {
     console.error('Failed to capture screenshot:', error);
     return undefined;
   }
 }
 
-export async function updateTestRunSummary(runId: string, results: TestResult[]) {
+export async function updateTestRunSummary(
+  runId: string,
+  results: TestResult[],
+  options?: { caseSource?: 'library' | 'builtin' },
+) {
+  const existing = await prisma.testRun.findUnique({
+    where: { runId },
+    select: { summary: true },
+  });
+  const preservedCaseSource =
+    options?.caseSource ?? parseCaseSourceFromSummary(existing?.summary ?? null);
+
   const totalCases = results.length;
-  const passedCases = results.filter(r => r.status === 'passed').length;
-  const failedCases = results.filter(r => r.status === 'failed').length;
-  const passRate = totalCases > 0 ? (passedCases / totalCases) * 100 : 0;
+  const passedCases = results.filter((r) => r.status === 'passed').length;
+  const failedCases = results.filter((r) => r.status === 'failed').length;
+  const skippedCases = results.filter((r) => r.status === 'skipped').length;
+  const counted = totalCases - skippedCases;
+  const passRate =
+    counted > 0 ? (passedCases / counted) * 100 : 0;
   const durationMs = results.reduce((sum, r) => sum + r.durationMs, 0);
-  
+  const status =
+    totalCases === 0 || failedCases > 0 || passedCases === 0
+      ? 'failure'
+      : 'success';
+
   await prisma.testRun.update({
     where: { runId },
     data: {
-      status: failedCases > 0 ? 'failure' : 'success',
+      status,
       endTime: new Date(),
       durationMs,
       totalCases,
@@ -313,10 +757,11 @@ export async function updateTestRunSummary(runId: string, results: TestResult[])
         total: totalCases,
         passed: passedCases,
         failed: failedCases,
-        skipped: 0,
+        skipped: skippedCases,
+        ...(preservedCaseSource ? { caseSource: preservedCaseSource } : {}),
       }),
     },
   });
-  
+
   console.log(`📊 Test run ${runId} completed: ${passedCases}/${totalCases} passed (${passRate.toFixed(1)}%)`);
 }
