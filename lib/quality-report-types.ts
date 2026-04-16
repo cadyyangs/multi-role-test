@@ -25,7 +25,11 @@ export interface QualityIncidentRow {
 
 export interface QualityP1BugRow {
     index: number;
+    id?: string;
+    title?: string;
+    url?: string;
     priority: string;
+    state?: string;
     platform: string;
     description: string;
     rootCause: string;
@@ -50,12 +54,19 @@ export interface MonthlyTrendPoint {
 export interface QualityChartsPayload {
     repairRate: number;
     newIntroPercent: number;
+    previousRepairRate?: number | null;
+    previousNewIntroPercent?: number | null;
     priorityPie: PrioritySlice[];
+    previousPriorityPie?: PrioritySlice[];
     platformRadar: PlatformRadarPoint[];
+    previousPlatformRadar?: PlatformRadarPoint[];
     monthlyTrend: MonthlyTrendPoint[];
+    previousMonthlyTrend?: MonthlyTrendPoint[];
     warningLine: number;
     problemCategoryPie: PrioritySlice[];
+    previousProblemCategoryPie?: PrioritySlice[];
     defectTypePie: PrioritySlice[];
+    previousDefectTypePie?: PrioritySlice[];
     chartNotes: {
         repair: string;
         newIntro: string;

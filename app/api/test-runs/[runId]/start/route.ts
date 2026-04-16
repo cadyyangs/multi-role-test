@@ -3,7 +3,10 @@ import { PrismaClient } from '@/generated/prisma';
 import { executePlaywrightTests, updateTestRunSummary, TestExecutionConfig } from '@/lib/playwright-runner';
 import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
+import { taskDescriptionForInference } from '@/lib/task-description';
 import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
+import { isMultiRoleTestType } from '@/lib/test-run-options';
+import { executeQualityContractsForRun } from '@/lib/quality-contract-executor';
 
 const prisma = new PrismaClient();
 
@@ -19,31 +22,66 @@ export async function POST(
     const {
       platform,
       taskName,
+      taskDescription,
       environment,
       testType,
       selectedCaseIds,
+      authToken,
+      multiRoleTargetUrl,
     } = body as {
       platform?: string | null;
       taskName?: string | null;
+      taskDescription?: string | null;
       environment?: string;
       testType?: string;
       selectedCaseIds?: string[];
+      /** 本地页面临时传入的 JWT，不落库 */
+      authToken?: string | null;
+      /** multi_role_test 时可选，写入 summary 与编排需求文件 */
+      multiRoleTargetUrl?: string | null;
     };
 
     const existing = await prisma.testRun.findUnique({
       where: { runId },
-      select: { platform: true, taskName: true },
+      select: { platform: true, taskName: true, taskDescription: true, testType: true },
     });
+    const mergedTestType =
+      typeof testType === 'string' && testType.trim()
+        ? testType.trim()
+        : existing?.testType ?? 'ui';
+
     const mergedTaskName = taskName ?? existing?.taskName ?? null;
+    const mergedTaskDescription =
+      typeof taskDescription === 'string'
+        ? taskDescription.trim() || null
+        : existing?.taskDescription ?? null;
     const explicitPlatform = typeof platform === 'string' && platform.trim() ? platform.trim() : null;
     const resolvedPlatform =
       explicitPlatform ||
       (mergedTaskName ? inferPlatformFromTaskName(mergedTaskName) : null) ||
+      (mergedTaskDescription
+        ? inferPlatformFromTaskName(taskDescriptionForInference(mergedTaskDescription))
+        : null) ||
       (existing?.platform?.trim() || null) ||
       null;
 
     const caseSource: 'library' | 'builtin' =
       Array.isArray(selectedCaseIds) && selectedCaseIds.length > 0 ? 'library' : 'builtin';
+
+    const existingSummaryRow = await prisma.testRun.findUnique({
+      where: { runId },
+      select: { summary: true },
+    });
+    let prevSummary: Record<string, unknown> = {};
+    try {
+      if (existingSummaryRow?.summary) {
+        prevSummary = JSON.parse(existingSummaryRow.summary) as Record<string, unknown>;
+      }
+    } catch {
+      prevSummary = {};
+    }
+    const multiRoleUrlTrim =
+      typeof multiRoleTargetUrl === 'string' ? multiRoleTargetUrl.trim() : '';
 
     // 更新测试状态为 running，并写入 caseSource 供趋势「库内任务」聚合（与仅内置 ID 的勾选区分）
     await prisma.testRun.update({
@@ -52,8 +90,18 @@ export async function POST(
         status: 'running',
         startTime: new Date(),
         taskName: mergedTaskName,
+        taskDescription: mergedTaskDescription,
         ...(resolvedPlatform ? { platform: resolvedPlatform } : {}),
-        summary: JSON.stringify({ caseSource }),
+        summary: JSON.stringify({
+          ...prevSummary,
+          caseSource,
+          ...(mergedTestType === 'all' && caseSource === 'builtin'
+            ? { builtinFullSuite: true }
+            : {}),
+          ...(isMultiRoleTestType(mergedTestType) && multiRoleUrlTrim
+            ? { multiRoleTargetUrl: multiRoleUrlTrim }
+            : {}),
+        }),
       },
     });
 
@@ -63,10 +111,13 @@ export async function POST(
       runId,
       resolvedPlatform,
       mergedTaskName,
+      mergedTaskDescription,
       environment,
-      testType,
+      mergedTestType,
       Array.isArray(selectedCaseIds) ? selectedCaseIds : undefined,
       caseSource,
+      typeof authToken === 'string' ? authToken : undefined,
+      isMultiRoleTestType(mergedTestType) && multiRoleUrlTrim ? multiRoleUrlTrim : undefined,
     ).catch(console.error);
 
     return NextResponse.json({ 
@@ -88,10 +139,13 @@ async function runTestsAsync(
   runId: string,
   platform: string | null,
   taskName: string | null,
+  taskDescription: string | null,
   environment: string = 'dev',
   testType: string = 'ui',
   selectedCaseIds?: string[],
   caseSource: 'library' | 'builtin' = 'builtin',
+  authTokenOverride?: string,
+  multiRoleTargetUrl?: string,
 ) {
   console.log(`\n🚀 Starting async test execution for ${runId}`);
   
@@ -99,15 +153,19 @@ async function runTestsAsync(
     runId,
     platform,
     taskName,
+    taskDescription,
     environment: environment ?? 'dev',
     testType: testType ?? 'ui',
     selectedCaseIds,
     caseSource,
+    ...(authTokenOverride?.trim() ? { authTokenOverride: authTokenOverride.trim() } : {}),
+    ...(multiRoleTargetUrl?.trim() ? { multiRoleTargetUrl: multiRoleTargetUrl.trim() } : {}),
   };
 
   try {
     const results = await executePlaywrightTests(config);
     await updateTestRunSummary(runId, results, { caseSource });
+    await executeQualityContractsForRun(runId);
     console.log(`✅ Test execution completed for ${runId}`);
   } catch (error) {
     console.error(`❌ Test execution failed for ${runId}:`, error);

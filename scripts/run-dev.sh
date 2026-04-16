@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# 优先使用 Node 18 启动 dev，避免默认 Node 14 导致 Next.js 报错
+# 稳定的本地启动入口：尽量自动切到满足要求的 Node 版本，再启动 Next.js
+set -e
+
 cd "$(dirname "$0")/.."
+
 if [ -s "$HOME/.nvm/nvm.sh" ]; then
-    source "$HOME/.nvm/nvm.sh"
-    nvm use 18 2>/dev/null || true
+  # 优先使用项目要求范围内的版本，避免 shell 默认 Node 过低或过高。
+  source "$HOME/.nvm/nvm.sh"
+  nvm use 18 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || true
 fi
+
 v=$(node -p "process.versions.node")
-major=$(node -p "process.versions.node.split('.')[0]")
-if [ "$major" -lt 18 ] 2>/dev/null; then
-    echo ""
-    echo "需要 Node.js 18.17+，当前为 $v。请先执行: nvm use 18"
-    echo ""
-    exit 1
+if ! node -e "const [major, minor] = process.versions.node.split('.').map(Number); process.exit(major > 18 || (major === 18 && minor >= 17) ? 0 : 1)"; then
+  echo ""
+  echo "需要 Node.js 18.17+，当前为 $v。"
+  echo "可执行：source ~/.nvm/nvm.sh && nvm use 18"
+  echo ""
+  exit 1
 fi
-exec npx next dev --hostname 0.0.0.0
+
+echo "Using Node.js $v"
+PORT="${PORT:-3000}"
+exec npx next dev --hostname 0.0.0.0 --port "$PORT"

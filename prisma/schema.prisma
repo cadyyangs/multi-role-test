@@ -18,8 +18,24 @@ model Rule {
     ruleType    String   // 业务规则/技术规则/合规规则
     content     String   // 规则内容 Markdown
     scenarios   String?  // 适用场景
+    tabType     String   @default("失败报错")
+    functionName String  @default("")
+    failureMessage String @default("")
+    affectedInfo String  @default("")
+    problemForm String   @default("")
+    problemDescription String @default("")
+    problemImageUrls String @default("[]")
+    knowledgeType String @default("")
+    cause       String   @default("")
+    failureReason String @default("")
+    imageUrls   String   @default("[]")
+    solution    String   @default("")
+    remark      String   @default("")
     createdAt   DateTime @default(now())
     updatedAt   DateTime @updatedAt
+
+    @@index([tabType, platform, functionName, createdAt])
+    @@index([tabType, createdAt])
 }
 
 model ProblemScenario {
@@ -34,6 +50,26 @@ model ProblemScenario {
     inAgent     Boolean  @default(true)      // 默认纳入 Agent
     createdAt   DateTime @default(now())
     updatedAt   DateTime @updatedAt
+}
+
+model QualityContract {
+    id                  String   @id @default(cuid())
+    code                String   @unique
+    title               String
+    module              String
+    level               String   @default("P1")
+    rule                String
+    verificationMethods String   // JSON string: ["code_review","api_test","ui_test"]
+    verificationReason  String?
+    boundaryHints       String?
+    source              String?
+    relatedDefects      String?
+    status              String   @default("draft") // draft/reviewing/active/archived
+    isActive            Boolean  @default(true)
+    createdAt           DateTime @default(now())
+    updatedAt           DateTime @updatedAt
+
+    executions          QualityContractExecution[]
 }
 
 model TestCase {
@@ -62,6 +98,7 @@ model TestRun {
     runId       String   @unique  // 运行 ID (时间戳)
     platform    String?  // 平台：douyin/jd/jd-micro/wechat/kuaishou/pinduoduo
     taskName    String?  // 任务名称：批量改标题、批量改价等
+    taskDescription String? // 任务描述：补充说明；与任务名称共同参与内置用例关键词匹配
     environment String   @default("test")
     testType    String   @default("ui")  // ui/api/all
     triggerType String   @default("manual")  // manual/cron/webhook
@@ -78,6 +115,40 @@ model TestRun {
     
     // 关联测试结果
     results     TestResult[]
+    contractExecutions QualityContractExecution[]
+}
+
+model QualityContractExecution {
+    id                 String   @id @default(cuid())
+    runId              String
+    contractId         String
+    verificationMethod String   // code_review/api_test/ui_test
+    conclusion         String   // pass/fail/uncertain/error
+    reviewStatus       String   @default("pending") // pending/bug_confirmed/false_positive/ignored
+    reviewNote         String?
+    reviewedAt         DateTime?
+    defectDraftTitle   String?
+    defectDraftBody    String?
+    defectPriority     String?
+    defectDraftCreatedAt DateTime?
+    externalDefectKey  String?
+    defectStatus       String?   // open/in_progress/fixed/closed/rejected
+    defectStatusNote   String?
+    defectStatusUpdatedAt DateTime?
+    pingcodeDraftPayload String?
+    pingcodePreparedAt DateTime?
+    confidence         Int?
+    evidence           String?
+    details            String?  // JSON string
+    durationMs         Int?
+    createdAt          DateTime @default(now())
+
+    testRun            TestRun         @relation(fields: [runId], references: [runId], onDelete: Cascade)
+    contract           QualityContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+    @@index([runId])
+    @@index([contractId])
+    @@index([createdAt])
 }
 
 // 测试结果详情

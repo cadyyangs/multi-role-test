@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * 智能排查：基于问题SOP，调用 LLM 给出排查结论
+ * 智能排查：基于知识库规则，调用 LLM 给出排查结论
  */
 import { useState } from 'react';
 import Link from 'next/link';
@@ -68,7 +68,7 @@ export default function ServiceAgentPage() {
                     智能排查
                 </h1>
                 <p className="mt-1 text-slate-600">
-                    输入问题描述，基于问题SOP 调用 LLM 给出排查结论
+                    输入问题描述，基于知识库规则调用 LLM 给出排查结论
                 </p>
             </div>
 
@@ -108,11 +108,11 @@ export default function ServiceAgentPage() {
                         </div>
                     )}
                     <div className="card mb-6 p-6">
-                        <h2 className="mb-2 font-semibold text-slate-900">匹配结果</h2>
-                        <p className="mb-2 text-sm text-slate-600">{summary}</p>
-                        <p className="text-sm text-slate-500">
-                            已纳入场景数：{coverage}
-                        </p>
+                    <h2 className="mb-2 font-semibold text-slate-900">匹配结果</h2>
+                    <p className="mb-2 text-sm text-slate-600">{summary}</p>
+                    <p className="text-sm text-slate-500">
+                        知识库规则数：{coverage}
+                    </p>
                     </div>
 
                     {matched.length > 0 && (
@@ -163,16 +163,16 @@ export default function ServiceAgentPage() {
 
                     {matched.length === 0 && coverage > 0 && (
                         <div className="card border-amber-200 bg-amber-50/80 p-6 text-amber-800">
-                            <p className="mb-2 font-medium">未匹配到相关 SOP</p>
+                            <p className="mb-2 font-medium">未匹配到相关知识</p>
                             <p className="text-sm">
                                 可前往
                                 <Link
-                                    href="/problem-scenarios"
+                                    href="/rules"
                                     className="font-medium text-primary-600 hover:underline"
                                 >
-                                    问题SOP
+                                    知识库
                                 </Link>
-                                补充场景并标记「纳入智能排查」。
+                                补充规则内容。
                             </p>
                         </div>
                     )}

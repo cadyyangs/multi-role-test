@@ -20,6 +20,8 @@ const PLATFORM_ALIAS: Record<string, string> = {
     'kuaishou': '快手',
     '拼多多': '拼多多',
     'pinduoduo': '拼多多',
+    '小红书': '小红书',
+    'xhs': '小红书',
     '多店铺': '多店铺',
     'tbgr': 'tbgr',
 };
@@ -39,6 +41,7 @@ export function extractPlatformFromTitle(title: string | null | undefined): stri
 /** 展示用中文/别名 → test-runs / Playwright 使用的 platform 字段值 */
 const PLATFORM_LABEL_TO_VALUE: Record<string, string> = {
     抖音: 'douyin',
+    小红书: 'xhs',
     京东: 'jd',
     京东微应用: 'jd-micro',
     微信小店: 'wechat',
@@ -53,6 +56,7 @@ const PLATFORM_LABEL_TO_VALUE: Record<string, string> = {
 const TASK_NAME_PLATFORM_RULES: Array<{ pattern: RegExp; value: string }> = [
     { pattern: /京东微应用|京东微/, value: 'jd-micro' },
     { pattern: /京东/, value: 'jd' },
+    { pattern: /小红书/, value: 'xhs' },
     { pattern: /微信小店/, value: 'wechat' },
     { pattern: /拼多多/, value: 'pinduoduo' },
     { pattern: /快手/, value: 'kuaishou' },
@@ -93,6 +97,9 @@ export function guessPlatformFromCaseMeta(
     if (note.includes('京东')) {
         return 'jd';
     }
+    if (note.includes('小红书')) {
+        return 'xhs';
+    }
     const t = title || '';
     if (/京东微应用|京东微/.test(t)) {
         return 'jd-micro';
@@ -100,12 +107,18 @@ export function guessPlatformFromCaseMeta(
     if (/京东/.test(t)) {
         return 'jd';
     }
+    if (/小红书/.test(t)) {
+        return 'xhs';
+    }
     const bracket = extractPlatformFromTitle(t);
     if (bracket === '京东微应用') {
         return 'jd-micro';
     }
     if (bracket === '京东') {
         return 'jd';
+    }
+    if (bracket === '小红书') {
+        return 'xhs';
     }
     return null;
 }

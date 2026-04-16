@@ -6,58 +6,74 @@ export const dynamic = 'force-dynamic';
 
 type ModuleIconKey =
     | 'rules'
+    | 'contract'
+    | 'report'
+    | 'decision'
     | 'case'
     | 'sop'
     | 'agent'
     | 'auto'
     | 'trend'
     | 'defect'
-    | 'troubleshoot'
-    | 'tools';
+    | 'troubleshoot';
 
 const modules: {
     title: string;
     desc: string;
     href: string;
     icon: ModuleIconKey;
+    metricKey?: string;
     accent: {
         iconWrap: string;
         glow: string;
     };
 }[] = [
     {
-        title: '知识库',
-        desc: '淘宝、天猫、抖音、京东、微信小店、拼多多、快手',
-        href: '/rules',
-        icon: 'rules',
-        accent: { iconWrap: 'bg-indigo-100 text-indigo-600', glow: 'group-hover:shadow-indigo-500/25' },
+        title: '我的 skill',
+        desc: '本机 Cursor Subagent（~/.cursor/agents）',
+        href: '/my-agents',
+        icon: 'agent',
+        metricKey: 'skillCount',
+        accent: { iconWrap: 'bg-cyan-100 text-cyan-700', glow: 'group-hover:shadow-cyan-500/25' },
+    },
+    {
+        title: '质量契约',
+        desc: '管理业务规则、验证方案与边界提示',
+        href: '/quality-contracts',
+        icon: 'contract',
+        metricKey: 'contractCount',
+        accent: { iconWrap: 'bg-teal-100 text-teal-700', glow: 'group-hover:shadow-teal-500/25' },
+    },
+    {
+        title: '验证报告',
+        desc: '按运行聚合查看契约验证结论与审查重点',
+        href: '/contract-reports',
+        icon: 'report',
+        metricKey: 'contractExecutionRunCount',
+        accent: { iconWrap: 'bg-lime-100 text-lime-700', glow: 'group-hover:shadow-lime-500/25' },
+    },
+    {
+        title: '发版决策',
+        desc: '聚合阻塞项、待确认项并输出 Go / No-Go 建议',
+        href: '/release-decisions',
+        icon: 'decision',
+        metricKey: 'pendingDecisionCount',
+        accent: { iconWrap: 'bg-rose-100 text-rose-700', glow: 'group-hover:shadow-rose-500/25' },
     },
     {
         title: 'AI 用例',
         desc: '接入 Cursor /test-case，智能生成测试用例',
         href: '/test-cases',
         icon: 'case',
+        metricKey: 'caseCount',
         accent: { iconWrap: 'bg-violet-100 text-violet-600', glow: 'group-hover:shadow-violet-500/25' },
-    },
-    {
-        title: '问题 SOP',
-        desc: '用户支持反馈问题收集录入',
-        href: '/problem-scenarios',
-        icon: 'sop',
-        accent: { iconWrap: 'bg-amber-100 text-amber-700', glow: 'group-hover:shadow-amber-500/20' },
-    },
-    {
-        title: '我的 skill',
-        desc: '本机 Cursor Subagent（~/.cursor/agents）',
-        href: '/my-agents',
-        icon: 'agent',
-        accent: { iconWrap: 'bg-cyan-100 text-cyan-700', glow: 'group-hover:shadow-cyan-500/25' },
     },
     {
         title: 'AI-test',
         desc: '核心功能自动化回归测试',
         href: '/test-runs',
         icon: 'auto',
+        metricKey: 'testRunTotal',
         accent: { iconWrap: 'bg-emerald-100 text-emerald-700', glow: 'group-hover:shadow-emerald-500/25' },
     },
     {
@@ -65,6 +81,7 @@ const modules: {
         desc: '测试质量趋势图表',
         href: '/test-trends',
         icon: 'trend',
+        metricKey: 'testRunsLast30Days',
         accent: { iconWrap: 'bg-sky-100 text-sky-700', glow: 'group-hover:shadow-sky-500/25' },
     },
     {
@@ -75,18 +92,20 @@ const modules: {
         accent: { iconWrap: 'bg-rose-100 text-rose-700', glow: 'group-hover:shadow-rose-500/20' },
     },
     {
-        title: '智能排查',
-        desc: '基于问题 SOP 的 AI 匹配排查',
-        href: '/service-agent',
-        icon: 'troubleshoot',
-        accent: { iconWrap: 'bg-orange-100 text-orange-700', glow: 'group-hover:shadow-orange-500/20' },
+        title: '知识库',
+        desc: '淘宝、天猫、抖音、小红书、京东、微信小店、拼多多、快手',
+        href: '/rules',
+        icon: 'rules',
+        metricKey: 'ruleCount',
+        accent: { iconWrap: 'bg-indigo-100 text-indigo-600', glow: 'group-hover:shadow-indigo-500/25' },
     },
     {
-        title: '排查工具',
-        desc: 'schema 查询、CSV 导入定位等快捷工具',
-        href: '/troubleshoot-tools',
-        icon: 'tools',
-        accent: { iconWrap: 'bg-slate-200 text-slate-700', glow: 'group-hover:shadow-slate-400/30' },
+        title: '逛答答',
+        desc: '粘贴钉钉问题原文，自动解析字段、生成回复，并支持高级分析',
+        href: '/guangdada',
+        icon: 'troubleshoot',
+        metricKey: 'knowledgeCoverage',
+        accent: { iconWrap: 'bg-fuchsia-100 text-fuchsia-700', glow: 'group-hover:shadow-fuchsia-500/20' },
     },
 ];
 
@@ -112,6 +131,28 @@ function ModuleGlyph({ name }: { name: ModuleIconKey }) {
                         strokeLinejoin="round"
                         strokeWidth={2}
                         d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"
+                    />
+                </svg>
+            );
+        case 'contract':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M8 7h8M8 11h8M8 15h5M7 3h10a2 2 0 012 2v14l-4-2-4 2-4-2-4 2V5a2 2 0 012-2h2z"
+                    />
+                </svg>
+            );
+        case 'report':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9 17v-6m3 6V7m3 10v-3m4 5H5a2 2 0 01-2-2V5a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2z"
                     />
                 </svg>
             );
@@ -165,6 +206,17 @@ function ModuleGlyph({ name }: { name: ModuleIconKey }) {
                     />
                 </svg>
             );
+        case 'decision':
+            return (
+                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9 12l2 2 4-4m6-1a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                </svg>
+            );
         case 'defect':
             return (
                 <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
@@ -187,18 +239,6 @@ function ModuleGlyph({ name }: { name: ModuleIconKey }) {
                     />
                 </svg>
             );
-        case 'tools':
-            return (
-                <svg className={common} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
-                    <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-                    />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-            );
         default:
             return null;
     }
@@ -206,9 +246,10 @@ function ModuleGlyph({ name }: { name: ModuleIconKey }) {
 
 export default async function DashboardPage() {
     let ruleCount = 0;
-    let scenarioCount = 0;
+    let contractCount = 0;
+    let contractExecutionRunCount = 0;
+    let pendingDecisionCount = 0;
     let caseCount = 0;
-    let inAgentCount = 0;
     let skillCount = 0;
     let testRunTotal = 0;
     /** 近 30 天测试运行次数（与趋势分析页默认统计窗口一致） */
@@ -218,12 +259,24 @@ export default async function DashboardPage() {
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-        [ruleCount, scenarioCount, caseCount, inAgentCount, testRunTotal, testRunsLast30Days] =
+        [ruleCount, contractCount, contractExecutionRunCount, pendingDecisionCount, caseCount, testRunTotal, testRunsLast30Days] =
             await Promise.all([
                 prisma.rule.count(),
-                prisma.problemScenario.count(),
+                prisma.qualityContract.count(),
+                prisma.testRun.count({
+                    where: {
+                        contractExecutions: {
+                            some: {},
+                        },
+                    },
+                }),
+                prisma.qualityContractExecution.count({
+                    where: {
+                        reviewStatus: 'pending',
+                        conclusion: { in: ['fail', 'uncertain'] },
+                    },
+                }),
                 prisma.testCase.count(),
-                prisma.problemScenario.count({ where: { inAgent: true } }),
                 prisma.testRun.count(),
                 prisma.testRun.count({
                     where: { startTime: { gte: thirtyDaysAgo } },
@@ -238,19 +291,17 @@ export default async function DashboardPage() {
         // 扫描 skill 目录失败时忽略
     }
 
-    /** 排查工具页固定 2 类能力（tbgr / CSV） */
-    const troubleshootToolsCount = 2;
-
-    const counts = [
+    const metrics: Record<string, number> = {
         ruleCount,
+        contractCount,
+        contractExecutionRunCount,
+        pendingDecisionCount,
         caseCount,
-        scenarioCount,
         skillCount,
         testRunTotal,
         testRunsLast30Days,
-        inAgentCount,
-        troubleshootToolsCount,
-    ];
+        knowledgeCoverage: ruleCount,
+    };
 
     return (
         <div className="space-y-8">
@@ -294,9 +345,9 @@ export default async function DashboardPage() {
                                     >
                                         <ModuleGlyph name={m.icon} />
                                     </span>
-                                    {m.title !== '质量分析' && m.title !== '排查工具' && (
+                                    {m.title !== '质量分析' && (
                                         <span className="text-2xl font-bold tabular-nums leading-none text-slate-900 transition-colors group-hover:text-primary-600">
-                                            {counts[i] ?? 0}
+                                            {(m.metricKey ? metrics[m.metricKey] : 0) ?? 0}
                                         </span>
                                     )}
                                 </div>

@@ -8,7 +8,11 @@ import { PrismaClient } from '@/generated/prisma';
 import { executePlaywrightTests, updateTestRunSummary, TestExecutionConfig } from '@/lib/playwright-runner';
 import { formatNewTestRunId, normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
+import { taskDescriptionForInference } from '@/lib/task-description';
 import { parseCaseSourceFromSummary, classifyRunByResults } from '@/lib/test-run-classify';
+import { extractMultiRoleTargetUrlFromSummary } from '@/lib/multi-role-orchestrator';
+import { MULTI_ROLE_TEST_TYPE_VALUE } from '@/lib/test-run-options';
+import { executeQualityContractsForRun } from '@/lib/quality-contract-executor';
 
 const prisma = new PrismaClient();
 
@@ -17,6 +21,16 @@ export async function POST(
     { params }: { params: { runId: string } }
 ) {
     try {
+        let authToken: string | undefined;
+        try {
+            const body = await request.json().catch(() => ({}));
+            if (body && typeof (body as { authToken?: unknown }).authToken === 'string') {
+                authToken = (body as { authToken: string }).authToken;
+            }
+        } catch {
+            authToken = undefined;
+        }
+
         const runId = normalizeRunIdFromRouteParam(params.runId) || params.runId;
 
         const originalRun = await prisma.testRun.findUnique({
@@ -42,7 +56,7 @@ export async function POST(
             );
         }
 
-        const caseIds = [...new Set(originalRun.results.map(r => r.caseId))];
+        const caseIds = Array.from(new Set(originalRun.results.map((r) => r.caseId)));
 
         const inferred = classifyRunByResults(caseIds);
         const caseSource: 'library' | 'builtin' =
@@ -54,19 +68,34 @@ export async function POST(
         const resolvedPlatform =
             originalRun.platform?.trim() ||
             inferPlatformFromTaskName(originalRun.taskName || '') ||
+            inferPlatformFromTaskName(
+                taskDescriptionForInference(originalRun.taskDescription || ''),
+            ) ||
             null;
+
+        const prevMultiUrl =
+            originalRun.testType === MULTI_ROLE_TEST_TYPE_VALUE
+                ? extractMultiRoleTargetUrlFromSummary(originalRun.summary)
+                : null;
 
         await prisma.testRun.create({
             data: {
                 runId: newRunId,
                 platform: resolvedPlatform,
                 taskName: originalRun.taskName,
+                taskDescription: originalRun.taskDescription,
                 environment: originalRun.environment,
                 testType: originalRun.testType,
                 triggerType: 'manual',
                 status: 'running',
                 startTime: new Date(),
-                summary: JSON.stringify({ caseSource }),
+                summary: JSON.stringify({
+                    caseSource,
+                    ...(originalRun.testType === 'all' && caseSource === 'builtin'
+                        ? { builtinFullSuite: true }
+                        : {}),
+                    ...(prevMultiUrl ? { multiRoleTargetUrl: prevMultiUrl } : {}),
+                }),
             },
         });
 
@@ -74,10 +103,13 @@ export async function POST(
             newRunId,
             resolvedPlatform,
             originalRun.taskName,
+            originalRun.taskDescription ?? null,
             originalRun.environment,
             originalRun.testType,
             caseIds.length > 0 ? caseIds : undefined,
             caseSource,
+            authToken,
+            prevMultiUrl ?? undefined,
         ).catch(console.error);
 
         return NextResponse.json({
@@ -99,10 +131,13 @@ async function runTestsAsync(
     runId: string,
     platform: string | null,
     taskName: string | null,
+    taskDescription: string | null,
     environment: string = 'dev',
     testType: string = 'ui',
     selectedCaseIds?: string[],
     caseSource: 'library' | 'builtin' = 'builtin',
+    authTokenOverride?: string,
+    multiRoleTargetUrl?: string,
 ) {
     console.log(`\n🔄 Starting retry test execution for ${runId}`);
 
@@ -110,15 +145,19 @@ async function runTestsAsync(
         runId,
         platform,
         taskName,
+        taskDescription,
         environment: environment ?? 'dev',
         testType: testType ?? 'ui',
         selectedCaseIds,
         caseSource,
+        ...(authTokenOverride?.trim() ? { authTokenOverride: authTokenOverride.trim() } : {}),
+        ...(multiRoleTargetUrl?.trim() ? { multiRoleTargetUrl: multiRoleTargetUrl.trim() } : {}),
     };
 
     try {
         const results = await executePlaywrightTests(config);
         await updateTestRunSummary(runId, results, { caseSource });
+        await executeQualityContractsForRun(runId);
         console.log(`✅ Retry test execution completed for ${runId}`);
     } catch (error) {
         console.error(`❌ Retry test execution failed for ${runId}:`, error);
