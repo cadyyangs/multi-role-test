@@ -9,15 +9,16 @@ export const metadata: Metadata = {
 
 const navItems = [
   { href: '/', label: '首页' },
-  { href: '/rules', label: '知识库' },
   { href: '/my-agents', label: '我的 skill' },
+  { href: '/quality-contracts', label: '质量契约' },
+  { href: '/contract-reports', label: '验证报告' },
+  { href: '/release-decisions', label: '发版决策' },
   { href: '/test-cases', label: 'AI 用例' },
   { href: '/test-runs', label: 'AI-test' },
   { href: '/test-trends', label: '趋势分析' },
   { href: '/quality-analysis', label: '质量分析' },
-  { href: '/problem-scenarios', label: '问题 SOP' },
-  { href: '/service-agent', label: '智能排查' },
-  { href: '/troubleshoot-tools', label: '排查工具' },
+  { href: '/rules', label: '知识库' },
+  { href: '/guangdada', label: '逛答答' },
 ];
 
 export default function RootLayout({

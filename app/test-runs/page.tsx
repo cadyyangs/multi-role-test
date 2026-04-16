@@ -7,6 +7,8 @@ import {
     withAll,
 } from '@/lib/test-run-options';
 import { HeaderFilter } from '@/components/header-filter';
+import { LocalPlaywrightTokenPanel } from '@/components/local-playwright-token-panel';
+import { getLocalTokenForPlatform } from '@/lib/local-playwright-tokens';
 
 interface TestRun {
     id: string;
@@ -89,8 +91,12 @@ export default function TestRunsPage() {
         }
         setRetryingRunId(run.runId);
         try {
+            const platformKey = run.platform?.trim() || 'douyin';
+            const authToken = getLocalTokenForPlatform(platformKey);
             const res = await fetch(`/api/test-runs/${encodeURIComponent(run.runId)}/retry`, {
                 method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(authToken ? { authToken } : {}),
             });
             if (!res.ok) {
                 const data = await res.json();
@@ -113,6 +119,7 @@ export default function TestRunsPage() {
     function getPlatformColor(platform: string | null) {
         const colors: Record<string, string> = {
             'douyin': 'bg-pink-100 text-pink-700',
+            'xhs': 'bg-rose-100 text-rose-800',
             'jd': 'bg-red-100 text-red-700',
             'jd-micro': 'bg-orange-100 text-orange-700',
             'wechat': 'bg-green-100 text-green-700',
@@ -145,6 +152,8 @@ export default function TestRunsPage() {
                     + 新建测试
                 </Link>
             </div>
+
+            <LocalPlaywrightTokenPanel />
 
             {/* 统计卡片 */}
             {runs.length > 0 && (

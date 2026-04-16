@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
 import { tryFinalizeStuckRun } from '@/lib/test-run-stale';
 import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
+import { isLegacyMultiRolePromptOnlyStub } from '@/lib/legacy-multi-role-stub';
 
 const prisma = new PrismaClient();
 
@@ -21,6 +22,12 @@ export async function GET(
     let testRun = await prisma.testRun.findUnique({
       where: { runId },
       include: {
+        contractExecutions: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            contract: true,
+          },
+        },
         results: {
           orderBy: { createdAt: 'asc' },
           include: {
@@ -34,6 +41,12 @@ export async function GET(
       testRun = await prisma.testRun.findUnique({
         where: { runId: params.runId },
         include: {
+          contractExecutions: {
+            orderBy: { createdAt: 'desc' },
+            include: {
+              contract: true,
+            },
+          },
           results: {
             orderBy: { createdAt: 'asc' },
             include: {
@@ -58,6 +71,12 @@ export async function GET(
       ? await prisma.testRun.findUnique({
             where: { runId: effectiveRunId },
             include: {
+                contractExecutions: {
+                    orderBy: { createdAt: 'desc' },
+                    include: {
+                        contract: true,
+                    },
+                },
                 results: {
                     orderBy: { createdAt: 'asc' },
                     include: {
@@ -74,8 +93,9 @@ export async function GET(
       );
     }
 
+    const isMultiRoleStub = isLegacyMultiRolePromptOnlyStub(current.summary);
     const status =
-      current.status === 'success' && current.totalCases === 0
+      current.status === 'success' && current.totalCases === 0 && !isMultiRoleStub
         ? 'failure'
         : current.status;
 

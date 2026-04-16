@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
         const { start, end, label } = periodToRange(p);
         const prevRange = compare ? previousPeriodRange(p) : null;
 
-        const cacheKey = getReportCacheKey(periodStr, compare);
+        const cacheKey = getReportCacheKey(periodStr ?? '', compare);
         
         // 优先检查完整报告缓存（除非强制刷新）
         if (!forceRefresh) {
@@ -125,6 +125,9 @@ export async function GET(request: NextRequest) {
             await Promise.all(fetchPromises);
         }
 
+        currentItems = currentItems ?? [];
+        previousItems = previousItems ?? [];
+
         console.log('[quality-report] 获取到数据:', currentItems.length, '条');
         
         // 调试：打印第一个项目的字段
@@ -167,7 +170,7 @@ export async function GET(request: NextRequest) {
         
         // LLM 分析引入原因和防范措施（并行执行）
         const llmStartTime = Date.now();
-        const reasonMapPromise = newIntroBugsBase.rows.length > 0
+        const reasonMapPromise: Promise<Record<string, string>> = newIntroBugsBase.rows.length > 0
             ? analyzeIntroductionReasons(
                   newIntroBugsBase.rows.map((r) => ({
                       id: r.id,
@@ -177,7 +180,7 @@ export async function GET(request: NextRequest) {
                       fixDescription: r.fixDescription,
                   })),
               )
-            : Promise.resolve({});
+            : Promise.resolve<Record<string, string>>({});
         
         // 生成 LLM 质量分析总结（并行执行）
         const llmSummaryPromise = (async () => {
@@ -214,7 +217,7 @@ export async function GET(request: NextRequest) {
                 introductionReason: reasonMap[r.id] || '',
             }));
         
-        const preventionMap = preventionInput.length > 0
+        const preventionMap: Record<string, string> = preventionInput.length > 0
             ? await analyzePreventionMeasures(preventionInput)
             : {};
         

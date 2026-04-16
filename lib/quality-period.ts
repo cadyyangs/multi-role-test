@@ -58,7 +58,8 @@ export function previousPeriodRange(p: QualityPeriod): { start: Date; end: Date;
         // Q1 对比去年 Q1，Q2 对比去年 Q2，以此类推
         return periodToRange({ kind: 'quarter', year: p.year - 1, quarter: p.quarter });
     }
-    return periodToRange({ kind: 'year', year: p.year - 1 });
+    const exhaustiveCheck: never = p;
+    throw new Error(`Unsupported quality period: ${String(exhaustiveCheck)}`);
 }
 
 export function periodToQueryString(p: QualityPeriod): string {

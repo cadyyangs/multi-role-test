@@ -41,10 +41,6 @@ export default function AutomationPage() {
                         <Link href="/rules" className="mx-1 text-primary-600 hover:underline">
                             规则知识库
                         </Link>
-                        与
-                        <Link href="/problem-scenarios" className="mx-1 text-primary-600 hover:underline">
-                            问题场景 Top 10
-                        </Link>
                         定义必测集与优先级。
                     </p>
                 </div>

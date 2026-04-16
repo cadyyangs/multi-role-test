@@ -1,5 +1,5 @@
 /**
- * 智能排查：基于问题SOP，关键词检索 + LLM 给出排查结论
+ * 智能排查：基于知识库规则，关键词检索 + LLM 给出排查结论
  */
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
@@ -10,26 +10,26 @@ const OPENAI_API_BASE =
 
 async function callLLM(
     query: string,
-    sops: { title: string; sopContent: string; commands: string | null }[]
+    rules: { title: string; content: string; scenarios: string | null }[]
 ): Promise<string> {
     if (!OPENAI_API_KEY) {
-        return '未配置 LLM（OPENAI_API_KEY），仅展示匹配的 SOP。';
+        return '未配置 LLM（OPENAI_API_KEY），仅展示匹配的知识库规则。';
     }
-    const sopText = sops
+    const ruleText = rules
         .map(
             (s, i) =>
-                `【${i + 1}】${s.title}\n${s.sopContent}${s.commands ? `\n命令/脚本：\n${s.commands}` : ''}`
+                `【${i + 1}】${s.title}\n${s.content}${s.scenarios ? `\n适用场景：\n${s.scenarios}` : ''}`
         )
         .join('\n\n---\n\n');
-    const system = `你是电商店铺管理软件的质量排查助手。根据用户问题描述和已有的问题 SOP（标准化排查步骤），给出简明扼要的排查结论与建议。
-只基于提供的 SOP 内容回答，不要编造。若无相关 SOP，如实说明。`;
+    const system = `你是电商店铺管理软件的质量排查助手。根据用户问题描述和已有的知识库规则，给出简明扼要的排查结论与建议。
+只基于提供的知识内容回答，不要编造。若无相关知识，如实说明。`;
     const user = `## 用户问题
 ${query}
 
-## 参考 SOP
-${sopText || '（无匹配 SOP）'}
+## 参考知识库
+${ruleText || '（无匹配知识）'}
 
-请给出：1) 是否与已知 SOP 相关；2) 建议排查步骤或结论；3) 若无关，建议补充的方向。`;
+请给出：1) 是否与已知知识相关；2) 建议排查步骤或结论；3) 若无关，建议补充的方向。`;
     try {
         const res = await fetch(`${OPENAI_API_BASE.replace(/\/$/, '')}/chat/completions`, {
             method: 'POST',
@@ -80,24 +80,23 @@ export async function POST(request: Request) {
             .split(/\s+/)
             .filter((w) => w.length > 1);
 
-        const scenarios = await prisma.problemScenario.findMany({
-            where: { inAgent: true },
+        const rules = await prisma.rule.findMany({
             orderBy: { updatedAt: 'desc' },
         });
 
-        const matched = scenarios.filter((s) => {
-            const text = `${s.title} ${s.platform} ${s.module} ${s.sopContent}`.toLowerCase();
+        const matched = rules.filter((s) => {
+            const text = `${s.title} ${s.platform} ${s.ruleType} ${s.content} ${s.scenarios || ''}`.toLowerCase();
             return keywords.some((kw) => text.includes(kw.toLowerCase()));
         });
 
-        const inAgentCount = scenarios.length;
+        const ruleCount = rules.length;
 
         const llmConclusion = await callLLM(
             query.trim(),
             matched.map((s) => ({
                 title: s.title,
-                sopContent: s.sopContent,
-                commands: s.commands,
+                content: s.content,
+                scenarios: s.scenarios,
             }))
         );
 
@@ -109,18 +108,18 @@ export async function POST(request: Request) {
                     code: s.code,
                     title: s.title,
                     platform: s.platform,
-                    module: s.module,
-                    sopContent: s.sopContent,
-                    commands: s.commands,
-                    links: s.links,
+                    module: s.ruleType,
+                    sopContent: s.content,
+                    commands: null,
+                    links: s.scenarios,
                 })),
-                inAgentCoverage: inAgentCount,
+                inAgentCoverage: ruleCount,
                 summary:
                     matched.length > 0
-                        ? `匹配到 ${matched.length} 个相关排查 SOP`
-                        : inAgentCount > 0
-                          ? '未匹配到相关 SOP，请尝试其他关键词或前往问题场景库补充'
-                          : '暂无纳入 Agent 的场景，请先在问题场景库中标记「是否纳入 Agent」',
+                        ? `匹配到 ${matched.length} 条相关知识库规则`
+                        : ruleCount > 0
+                          ? '未匹配到相关知识库规则，请尝试其他关键词或前往知识库补充'
+                          : '当前暂无知识库规则，请先在知识库中补充内容',
                 llmConclusion,
             },
         });

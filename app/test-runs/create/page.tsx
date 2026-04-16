@@ -3,13 +3,28 @@
 /**
  * 新建自动化测试任务页（表单提交后创建 TestRun 并触发执行）
  * 路径使用 /test-runs/create，避免与动态路由 [runId] 下字面量 "new" 冲突
- * 可选从 /api/test-cases 勾选 caseId；不勾选时按测试类型执行内置 Playwright 用例
+ * 任务描述支持本地上传图片/文件；与任务名称共同参与内置用例关键词匹配；库内用例区默认收起
+ * multi-role-test 类型：本机调用 OpenClaw 工作区 scripts/orchestrate.js 执行编排（非内置 Chromium 用例循环）
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { formatNewTestRunId } from '@/lib/test-run-id';
-import { PLATFORMS, ENVIRONMENTS, TEST_TYPES, withAll } from '@/lib/test-run-options';
+import {
+    PLATFORMS,
+    ENVIRONMENTS,
+    TEST_TYPES,
+    withAll,
+    MULTI_ROLE_TEST_TYPE_VALUE,
+} from '@/lib/test-run-options';
+import { getLocalTokenForPlatform } from '@/lib/local-playwright-tokens';
+import { LocalPlaywrightTokenPanel } from '@/components/local-playwright-token-panel';
+import {
+    serializeTaskDescription,
+    type TaskDescriptionFile,
+} from '@/lib/task-description';
+
+export const dynamic = 'force-dynamic';
 
 const PAGE_SIZE = 20;
 
@@ -23,7 +38,7 @@ type TestCaseRow = {
     module: string;
 };
 
-export default function CreateTestRunPage() {
+function CreateTestRunPageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const urlCaseIdsApplied = useRef(false);
@@ -34,12 +49,21 @@ export default function CreateTestRunPage() {
     const [selectedCaseIds, setSelectedCaseIds] = useState<Set<string>>(new Set());
     const [caseSearch, setCaseSearch] = useState('');
     const [casePage, setCasePage] = useState(1);
+    /** 测试用例列表区域默认收起，减少首屏干扰 */
+    const [caseSectionOpen, setCaseSectionOpen] = useState(false);
+    const [taskAttachments, setTaskAttachments] = useState<TaskDescriptionFile[]>([]);
+    const [uploadingAttach, setUploadingAttach] = useState(false);
+    const [uploadError, setUploadError] = useState<string | null>(null);
+    const taskFileInputRef = useRef<HTMLInputElement>(null);
     const [formData, setFormData] = useState({
         platform: '',
         taskName: '',
+        taskDescription: '',
         environment: 'dev',
         testType: 'ui',
     });
+    /** multi-role-test 类型可选填，亦可在任务描述中写链接 */
+    const [multiRoleTargetUrl, setMultiRoleTargetUrl] = useState('');
 
     useEffect(() => {
         let cancelled = false;
@@ -103,7 +127,7 @@ export default function CreateTestRunPage() {
 
     /** 提取所有不重复的模块名，用于搜索提示 */
     const moduleNames = useMemo(
-        () => [...new Set(caseList.map((c) => c.module).filter(Boolean))],
+        () => Array.from(new Set(caseList.map((c) => c.module).filter(Boolean))),
         [caseList],
     );
 
@@ -132,12 +156,61 @@ export default function CreateTestRunPage() {
         setSelectedCaseIds(new Set());
     };
 
+    const removeAttachment = (url: string) => {
+        setTaskAttachments((prev) => prev.filter((a) => a.url !== url));
+    };
+
+    const handleTaskFiles = async (files: FileList | null) => {
+        if (!files?.length) {
+            return;
+        }
+        setUploadError(null);
+        setUploadingAttach(true);
+        try {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                const fd = new FormData();
+                fd.set('file', file);
+                const res = await fetch('/api/upload/task-description', {
+                    method: 'POST',
+                    body: fd,
+                });
+                const data = (await res.json()) as { error?: string; url?: string; name?: string; kind?: string };
+                if (!res.ok) {
+                    throw new Error(data.error || '上传失败');
+                }
+                if (data.url) {
+                    const attachment: TaskDescriptionFile = {
+                        name: data.name || file.name,
+                        url: data.url,
+                        kind: data.kind === 'image' || data.kind === 'file' ? data.kind : undefined,
+                    };
+                    setTaskAttachments((prev) => [
+                        ...prev,
+                        attachment,
+                    ]);
+                }
+            }
+        } catch (err) {
+            setUploadError(err instanceof Error ? err.message : '上传失败');
+        } finally {
+            setUploadingAttach(false);
+            if (taskFileInputRef.current) {
+                taskFileInputRef.current.value = '';
+            }
+        }
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setSubmitting(true);
 
         try {
             const runId = formatNewTestRunId();
+            const packedDescription = serializeTaskDescription(
+                formData.taskDescription,
+                taskAttachments,
+            );
 
             const res = await fetch('/api/test-runs', {
                 method: 'POST',
@@ -146,6 +219,7 @@ export default function CreateTestRunPage() {
                     runId,
                     platform: formData.platform || null,
                     taskName: formData.taskName || null,
+                    taskDescription: packedDescription,
                     environment: formData.environment,
                     testType: formData.testType,
                     triggerType: 'manual',
@@ -156,16 +230,23 @@ export default function CreateTestRunPage() {
                 throw new Error('创建失败');
             }
 
+            const platformKey = formData.platform?.trim() || 'douyin';
+            const authToken = getLocalTokenForPlatform(platformKey);
+            const isMultiRole = formData.testType === MULTI_ROLE_TEST_TYPE_VALUE;
+            const multiUrl = multiRoleTargetUrl.trim();
             const startRes = await fetch(`/api/test-runs/${encodeURIComponent(runId)}/start`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     platform: formData.platform || null,
                     taskName: formData.taskName || null,
+                    taskDescription: packedDescription,
                     environment: formData.environment,
                     testType: formData.testType,
                     selectedCaseIds:
                         selectedCaseIds.size > 0 ? Array.from(selectedCaseIds) : undefined,
+                    ...(authToken ? { authToken } : {}),
+                    ...(isMultiRole && multiUrl ? { multiRoleTargetUrl: multiUrl } : {}),
                 }),
             });
 
@@ -190,6 +271,17 @@ export default function CreateTestRunPage() {
             </div>
 
             <h1 className="text-2xl font-bold mb-6">新建测试</h1>
+
+            {formData.testType !== MULTI_ROLE_TEST_TYPE_VALUE ? (
+                <LocalPlaywrightTokenPanel />
+            ) : (
+                <div className="mb-4 rounded-lg border border-violet-100 bg-violet-50/50 px-3 py-2 text-xs text-violet-900 leading-relaxed">
+                    当前为 <strong>multi-role-test</strong>：由本机{' '}
+                    <code className="bg-white/70 px-1 rounded">~/.openclaw/workspace/multi-role-test</code>（或{' '}
+                    <code className="bg-white/70 px-1 rounded">MULTI_ROLE_TEST_DIR</code>
+                    ）下的 <code className="bg-white/70 px-1 rounded">orchestrate.js</code> 执行，无需配置上方 Playwright Token。
+                </div>
+            )}
 
             <form onSubmit={handleSubmit}>
                 <div className="bg-white rounded-lg shadow-sm border border-gray-100 p-6 mb-6">
@@ -247,7 +339,44 @@ export default function CreateTestRunPage() {
                         </div>
                     </div>
 
-                    {/* 第二行：任务名称 独占一行 */}
+                    {formData.testType === MULTI_ROLE_TEST_TYPE_VALUE ? (
+                        <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-3 space-y-2">
+                            <p className="text-sm text-gray-800">
+                                <span className="font-semibold text-gray-900">multi-role-test</span>
+                                <span className="block text-xs text-gray-600 mt-1 leading-relaxed">
+                                    任务名称与任务描述会写入临时需求文件并传给编排脚本；与 <strong>ui</strong> / <strong>all</strong> 使用的内置 Chromium 冒烟循环不同。
+                                </span>
+                            </p>
+                            <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                    测试目标 URL（可选；亦可写在任务描述正文中）
+                                </label>
+                                <input
+                                    type="url"
+                                    value={multiRoleTargetUrl}
+                                    onChange={(e) => setMultiRoleTargetUrl(e.target.value)}
+                                    placeholder="https://…"
+                                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                />
+                            </div>
+                        </div>
+                    ) : null}
+
+                    {formData.testType === 'all' && (
+                        <div className="text-xs text-indigo-900 bg-indigo-50/90 border border-indigo-100 rounded-md px-3 py-2 mb-4 leading-relaxed space-y-2">
+                            <p>
+                                已选 <strong>all（内置全量）</strong>：未勾选库内用例时，本服务会跑满内置 Playwright 冒烟用例（HOME → 商品 → 批量 → 订单 → 素材），
+                                <strong>不会</strong>按任务名称/描述关键词裁剪。
+                            </p>
+                            <p className="text-indigo-800/90 border-t border-indigo-100/80 pt-2">
+                                <strong>与测试类型「multi-role-test」的区别：</strong>下拉框中的 multi-role-test 会调用 OpenClaw 工作区编排（
+                                <code className="bg-white/80 px-1 rounded">orchestrate.js</code>
+                                ）；本项「all」仅跑 QA 工作室内置 Playwright 页面用例全量。
+                            </p>
+                        </div>
+                    )}
+
+                    {/* 第二行：任务名称 */}
                     <div className="mb-4">
                         <label className="block text-sm font-medium text-gray-700 mb-1">
                             任务名称
@@ -261,44 +390,130 @@ export default function CreateTestRunPage() {
                         />
                     </div>
 
-                    {/* 测试用例区域 */}
-                    <div>
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                            <label className="block text-sm font-medium text-gray-700">
-                                测试用例（可选）
-                            </label>
-                            {caseList.length > 0 && (
-                                <div className="flex items-center gap-3 text-xs">
-                                    {selectedCaseIds.size > 0 && (
-                                        <span className="text-blue-600">
-                                            已选 {selectedCaseIds.size} 条
-                                        </span>
-                                    )}
-                                    <button
-                                        type="button"
-                                        onClick={selectAllFiltered}
-                                        className="text-blue-600 hover:underline"
-                                    >
-                                        全选
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={clearCaseSelection}
-                                        className="text-gray-600 hover:underline"
-                                    >
-                                        清空
-                                    </button>
-                                </div>
-                            )}
+                    {/* 任务描述：与任务名称共同参与内置用例关键词匹配；支持本地上传图片/文件 */}
+                    <div className="mb-4">
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                            任务描述（可选）
+                        </label>
+                        <textarea
+                            value={formData.taskDescription}
+                            onChange={(e) =>
+                                setFormData({ ...formData, taskDescription: e.target.value })
+                            }
+                            rows={3}
+                            placeholder="补充测试范围、验收点等；与任务名称一起用于自动匹配内置用例（如：批量改价、订单列表、素材主图…）"
+                            className="w-full border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y min-h-[72px]"
+                        />
+                        <input
+                            ref={taskFileInputRef}
+                            type="file"
+                            multiple
+                            accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.txt,.md"
+                            className="hidden"
+                            onChange={(e) => handleTaskFiles(e.target.files)}
+                        />
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                disabled={uploadingAttach}
+                                onClick={() => taskFileInputRef.current?.click()}
+                                className="text-sm px-3 py-1.5 rounded-md border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                            >
+                                {uploadingAttach ? '上传中…' : '上传图片 / 文件'}
+                            </button>
+                            <span className="text-xs text-gray-500">单文件 ≤15MB，可多选</span>
                         </div>
-                        <p className="text-xs text-gray-500 mb-2">
-                            不勾选时按「测试类型」执行内置自动化；勾选后仅跑所选 caseId（库内用例需在 steps
-                            中配置 JSON：{' '}
-                            <code className="bg-gray-100 px-1 rounded">
-                                {`{"automation":{"path":"/your/path"}}`}
-                            </code>
-                            ，或与内置键如 HOME-001 一致）
+                        {uploadError && (
+                            <p className="text-xs text-red-600 mt-1">{uploadError}</p>
+                        )}
+                        {taskAttachments.length > 0 && (
+                            <ul className="mt-3 flex flex-wrap gap-3">
+                                {taskAttachments.map((a) => (
+                                    <li
+                                        key={a.url}
+                                        className="relative border border-gray-200 rounded-lg p-2 bg-gray-50/80 max-w-[200px]"
+                                    >
+                                        {a.kind === 'image' ? (
+                                            <img
+                                                src={a.url}
+                                                alt={a.name}
+                                                className="max-h-24 w-auto rounded object-contain mx-auto"
+                                            />
+                                        ) : (
+                                            <div className="text-xs text-gray-700 truncate" title={a.name}>
+                                                📎 {a.name}
+                                            </div>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => removeAttachment(a.url)}
+                                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white text-xs leading-5 hover:bg-rose-600"
+                                            aria-label="移除"
+                                        >
+                                            ×
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
+                            未勾选下方库内用例时，将根据<strong className="font-medium text-gray-600">任务名称 + 任务描述正文 + 附件文件名</strong>
+                            中的关键词筛选内置页面用例；关键词过少时仍会按测试类型跑全套内置用例。附件保存在本机{' '}
+                            <code className="bg-gray-100 px-1 rounded">public/uploads</code>。
                         </p>
+                    </div>
+
+                    {/* 测试用例区域（默认收起） */}
+                    <div className="border border-gray-200 rounded-lg overflow-hidden">
+                        <button
+                            type="button"
+                            onClick={() => setCaseSectionOpen((o) => !o)}
+                            className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 bg-gray-50 hover:bg-gray-100/80 text-left transition"
+                        >
+                            <span className="text-sm font-medium text-gray-800">测试用例（可选）</span>
+                            <div className="flex items-center gap-2 text-xs text-gray-600">
+                                <span>
+                                    {selectedCaseIds.size > 0
+                                        ? `已选 ${selectedCaseIds.size} 条`
+                                        : '未勾选库内用例'}
+                                </span>
+                                <span className="text-gray-400">{caseSectionOpen ? '▼' : '▶'}</span>
+                            </div>
+                        </button>
+                        {!caseSectionOpen && (
+                            <p className="px-3 py-2 text-xs text-gray-500 bg-white border-t border-gray-100">
+                                展开后可搜索并勾选库内用例；不勾选则仅按上方任务名称与任务描述做内置自动化匹配。
+                            </p>
+                        )}
+                        {caseSectionOpen && (
+                            <div className="p-3 border-t border-gray-100 bg-white">
+                                <div className="flex items-center justify-end gap-3 text-xs mb-2">
+                                    {caseList.length > 0 && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={selectAllFiltered}
+                                                className="text-blue-600 hover:underline"
+                                            >
+                                                全选当前筛选
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={clearCaseSelection}
+                                                className="text-gray-600 hover:underline"
+                                            >
+                                                清空
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                                <p className="text-xs text-gray-500 mb-2">
+                                    勾选后仅跑所选 caseId（库内用例需在 steps 中配置 JSON：{' '}
+                                    <code className="bg-gray-100 px-1 rounded">
+                                        {`{"automation":{"path":"/your/path"}}`}
+                                    </code>
+                                    ，或与内置键如 HOME-001 一致）
+                                </p>
 
                         {/* 搜索框 */}
                         {!casesLoading && caseList.length > 0 && (
@@ -427,6 +642,8 @@ export default function CreateTestRunPage() {
                                 )}
                             </>
                         )}
+                            </div>
+                        )}
                     </div>
                 </div>
 
@@ -448,5 +665,19 @@ export default function CreateTestRunPage() {
                 </div>
             </form>
         </div>
+    );
+}
+
+export default function CreateTestRunPage() {
+    return (
+        <Suspense
+            fallback={
+                <div className="flex min-h-[300px] items-center justify-center text-sm text-slate-500">
+                    加载创建页中...
+                </div>
+            }
+        >
+            <CreateTestRunPageContent />
+        </Suspense>
     );
 }

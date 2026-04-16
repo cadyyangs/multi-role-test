@@ -6,6 +6,9 @@ import {
     STUCK_RUNNING_MS,
 } from '@/lib/test-run-stale';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
+import { taskDescriptionForInference } from '@/lib/task-description';
+import { isLegacyMultiRolePromptOnlyStub } from '@/lib/legacy-multi-role-stub';
+import { isMultiRoleTestType, MULTI_ROLE_TEST_TYPE_VALUE } from '@/lib/test-run-options';
 
 const prisma = new PrismaClient();
 
@@ -63,8 +66,32 @@ export async function GET(request: NextRequest) {
       orderBy: { startTime: 'desc' },
       take: limit,
       include: {
+        contractExecutions: {
+          select: {
+            id: true,
+            conclusion: true,
+            reviewStatus: true,
+            reviewNote: true,
+            defectDraftTitle: true,
+            defectPriority: true,
+            defectDraftCreatedAt: true,
+            externalDefectKey: true,
+            defectStatus: true,
+            defectStatusNote: true,
+            defectStatusUpdatedAt: true,
+            pingcodePreparedAt: true,
+            pingcodeDraftPayload: true,
+            verificationMethod: true,
+            contract: {
+              select: {
+                code: true,
+                title: true,
+              },
+            },
+          },
+        },
         _count: {
-          select: { results: true },
+          select: { results: true, contractExecutions: true },
         },
       },
     });
@@ -72,8 +99,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       runs: runsFresh.map((run) => {
         const passRate = run.passRate || 0;
+        const isMultiRoleStub = isLegacyMultiRolePromptOnlyStub(run.summary);
         const rowStatus =
-          run.status === 'success' && run.totalCases === 0 ? 'failure' : run.status;
+          run.status === 'success' && run.totalCases === 0 && !isMultiRoleStub
+            ? 'failure'
+            : run.status;
         return {
           ...run,
           passRate,
@@ -94,11 +124,23 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { runId, platform, taskName, environment, testType, triggerType } = body;
+    const {
+      runId,
+      platform,
+      taskName,
+      taskDescription,
+      environment,
+      testType,
+      triggerType,
+    } = body;
 
     const explicitPlatform = typeof platform === 'string' && platform.trim() ? platform.trim() : null;
     const resolvedPlatform =
-      explicitPlatform || (taskName ? inferPlatformFromTaskName(String(taskName)) : null);
+      explicitPlatform ||
+      (taskName ? inferPlatformFromTaskName(String(taskName)) : null) ||
+      (taskDescription
+        ? inferPlatformFromTaskName(taskDescriptionForInference(String(taskDescription)))
+        : null);
     
     if (!runId) {
       return NextResponse.json(
@@ -106,20 +148,40 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    
+
+    const taskDescStr =
+      typeof taskDescription === 'string' && taskDescription.trim()
+        ? taskDescription.trim()
+        : null;
+
+    const resolvedTestType =
+      typeof testType === 'string' && testType.trim() ? testType.trim() : 'ui';
+
+    const legacyMultiRolePipeline =
+      (body as { executionPipeline?: string }).executionPipeline === 'multi_role_test';
+    const isMultiRole =
+      isMultiRoleTestType(resolvedTestType) || legacyMultiRolePipeline;
+    /** 兼容仅传 executionPipeline 的旧客户端，落库统一为 multi_role_test */
+    const testTypeStored = isMultiRole
+      ? isMultiRoleTestType(resolvedTestType)
+        ? resolvedTestType
+        : MULTI_ROLE_TEST_TYPE_VALUE
+      : resolvedTestType;
+
     const testRun = await prisma.testRun.create({
       data: {
         runId,
         platform: resolvedPlatform,
         taskName: taskName || null,
+        taskDescription: taskDescStr,
         environment: environment || 'test',
-        testType: testType || 'ui',
+        testType: testTypeStored,
         triggerType: triggerType || 'manual',
         status: 'running',
         startTime: new Date(),
       },
     });
-    
+
     return NextResponse.json({ testRun });
   } catch (error) {
     console.error('Failed to create test run:', error);

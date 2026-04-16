@@ -38,8 +38,8 @@ export default function VisualPlaybackPage() {
                     </ul>
                     <p className="pt-4 text-slate-500">
                         轻量化阶段：待建设。可先梳理富文本、批量操作等高危交互场景到
-                        <Link href="/problem-scenarios" className="mx-1 text-primary-600 hover:underline">
-                            问题场景
+                        <Link href="/rules" className="mx-1 text-primary-600 hover:underline">
+                            知识库
                         </Link>
                         。
                     </p>

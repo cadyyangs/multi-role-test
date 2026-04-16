@@ -526,17 +526,25 @@ export function QualityAnalysisClient() {
                                             <td className="px-3 py-2">{r.priority}</td>
                                             <td className="px-3 py-2">{r.platform}</td>
                                             <td className="px-3 py-2 text-slate-800">
-                                                <a
-                                                    href={r.url}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="text-primary-600 hover:underline"
-                                                >
-                                                    {r.id} {r.title}
-                                                </a>
-                                                <p className="mt-1 text-xs text-slate-500">
-                                                    状态：{r.state}
-                                                </p>
+                                                {r.url && (r.id || r.title) ? (
+                                                    <>
+                                                        <a
+                                                            href={r.url}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            className="text-primary-600 hover:underline"
+                                                        >
+                                                            {r.id} {r.title}
+                                                        </a>
+                                                        {r.state && (
+                                                            <p className="mt-1 text-xs text-slate-500">
+                                                                状态：{r.state}
+                                                            </p>
+                                                        )}
+                                                    </>
+                                                ) : (
+                                                    <span>{r.description}</span>
+                                                )}
                                             </td>
                                             <td className="px-3 py-2 text-slate-600">{r.rootCause}</td>
                                         </tr>
@@ -1233,16 +1241,17 @@ function IncidentTable({
     rows,
     detailHeader,
 }: {
-    rows: { 
-        time: string; 
-        id: string; 
-        title: string; 
-        url: string;
-        priority: string;
-        state: string;
-        platform: string;
+    rows: Array<{
+        time: string;
         detail: string;
-    }[];
+        description?: string;
+        id?: string;
+        title?: string;
+        url?: string;
+        priority?: string;
+        state?: string;
+        platform?: string;
+    }>;
     detailHeader: string;
 }) {
     // 无数据时不展示表头
@@ -1265,17 +1274,27 @@ function IncidentTable({
                         <tr key={r.id || i} className="border-b border-slate-100">
                             <td className="whitespace-nowrap px-3 py-2 text-slate-700">{r.time}</td>
                             <td className="px-3 py-2 text-slate-800">
-                                <a
-                                    href={r.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-primary-600 hover:underline"
-                                >
-                                    {r.id} {r.title}
-                                </a>
-                                <p className="mt-1 text-xs text-slate-500">
-                                    优先级：{r.priority} · 状态：{r.state}
-                                </p>
+                                {r.url && (r.id || r.title) ? (
+                                    <>
+                                        <a
+                                            href={r.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-primary-600 hover:underline"
+                                        >
+                                            {r.id} {r.title}
+                                        </a>
+                                        {(r.priority || r.state) && (
+                                            <p className="mt-1 text-xs text-slate-500">
+                                                {r.priority ? `优先级：${r.priority}` : ''}
+                                                {r.priority && r.state ? ' · ' : ''}
+                                                {r.state ? `状态：${r.state}` : ''}
+                                            </p>
+                                        )}
+                                    </>
+                                ) : (
+                                    <span>{r.description || '-'}</span>
+                                )}
                             </td>
                             <td className="px-3 py-2 text-slate-600">{r.detail}</td>
                         </tr>

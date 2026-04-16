@@ -5,6 +5,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
 import { resolveRunCaseSource } from '@/lib/test-run-classify';
 
+export const dynamic = 'force-dynamic';
+
 const prisma = new PrismaClient();
 
 // GET /api/test-stats - 获取测试统计数据

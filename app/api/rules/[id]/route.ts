@@ -3,6 +3,7 @@
  */
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { buildRuleTableStorageFields } from '@/lib/rule-table-fields';
 
 export async function PUT(
     request: Request,
@@ -20,6 +21,24 @@ export async function PUT(
         if (ruleType !== undefined) data.ruleType = ruleType;
         if (content !== undefined) data.content = content;
         if (scenarios !== undefined) data.scenarios = scenarios;
+        if (title !== undefined || platform !== undefined || ruleType !== undefined || content !== undefined || scenarios !== undefined) {
+            const existing = await prisma.rule.findUnique({ where: { id } });
+            if (!existing) {
+                return NextResponse.json({ error: '规则不存在' }, { status: 404 });
+            }
+
+            Object.assign(
+                data,
+                buildRuleTableStorageFields({
+                    code: typeof data.code === 'string' ? data.code : existing.code,
+                    title: typeof data.title === 'string' ? data.title : existing.title,
+                    platform: typeof data.platform === 'string' ? data.platform : existing.platform,
+                    ruleType: typeof data.ruleType === 'string' ? data.ruleType : existing.ruleType,
+                    content: typeof data.content === 'string' ? data.content : existing.content,
+                    scenarios: (data.scenarios as string | null | undefined) ?? existing.scenarios,
+                })
+            );
+        }
 
         const updated = await prisma.rule.update({
             where: { id },

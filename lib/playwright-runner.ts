@@ -7,6 +7,7 @@ import type { BrowserContextOptions } from 'playwright';
 import { PrismaClient } from '@/generated/prisma';
 import { sanitizeRunIdForFilePath } from '@/lib/test-run-id';
 import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
+import { taskDescriptionForInference } from '@/lib/task-description';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -127,6 +128,8 @@ export interface TestExecutionConfig {
   runId: string;
   platform: string | null;
   taskName: string | null;
+  /** 与 taskName 拼接后用于内置用例关键词筛选（未勾选库内用例时） */
+  taskDescription?: string | null;
   environment: string;
   testType: string;
   /**
@@ -137,6 +140,12 @@ export interface TestExecutionConfig {
    * 任务来源：勾选执行 → library；默认内置套件 → builtin（写入 summary，供趋势按「库内任务」聚合）
    */
   caseSource?: 'library' | 'builtin';
+  /**
+   * 本地开发时由前端从 localStorage 随请求传入的 JWT（可带或不带 Bearer），优先于环境变量与内置兜底
+   */
+  authTokenOverride?: string | null;
+  /** multi_role_test 时可选，写入临时需求文件供 openclaw orchestrate 使用 */
+  multiRoleTargetUrl?: string | null;
 }
 
 export interface TestResult {
@@ -175,6 +184,11 @@ const PLATFORM_CONFIGS: Record<string, { baseUrl: string; loginUrl: string }> = 
     baseUrl: 'https://pdd.huanleguang.com',
     loginUrl: 'https://pdd.huanleguang.com/account/login',
   },
+  /** 小红书：默认与 gdsp dev SPA 同源；线上可设 PLAYWRIGHT_XHS_BASE_URL */
+  xhs: {
+    baseUrl: 'https://gdsp-dev.huanleguang.com',
+    loginUrl: 'https://gdsp-dev.huanleguang.com/account/login',
+  },
 };
 
 /**
@@ -182,6 +196,16 @@ const PLATFORM_CONFIGS: Record<string, { baseUrl: string; loginUrl: string }> = 
  */
 function resolvePlatformConfig(platform: string): { baseUrl: string; loginUrl: string } {
   const p = platform || 'douyin';
+  if (p === 'xhs') {
+    const base = (
+      process.env.PLAYWRIGHT_XHS_BASE_URL?.trim() ||
+      PLATFORM_CONFIGS.xhs?.baseUrl ||
+      'https://gdsp-dev.huanleguang.com'
+    ).replace(/\/$/, '');
+    const login =
+      process.env.PLAYWRIGHT_XHS_LOGIN_URL?.trim() || `${base}/account/login`;
+    return { baseUrl: base, loginUrl: login };
+  }
   if (p === 'jd' || p === 'jd-micro') {
     const base = (
       process.env.PLAYWRIGHT_JD_BASE_URL?.trim() ||
@@ -441,7 +465,11 @@ async function buildRunnableCases(
 ): Promise<{ runnables: RunnableCase[]; skippedResults: TestResult[] }> {
   const ids = config.selectedCaseIds;
   if (!ids?.length) {
-    const keys = selectTestCases(config.testType);
+    const keys = selectBuiltinKeysForTaskContext(
+      config.testType,
+      config.taskName,
+      config.taskDescription,
+    );
     return {
       runnables: keys.map((k) => builtinToRunnable(k)),
       skippedResults: [],
@@ -508,7 +536,7 @@ async function buildRunnableCases(
   return { runnables: out, skippedResults };
 }
 
-async function persistTestRunResult(runId: string, result: TestResult) {
+export async function persistTestRunResult(runId: string, result: TestResult) {
   let dbTestCase = await prisma.testCase.findUnique({
     where: { caseId: result.caseId },
   });
@@ -541,6 +569,11 @@ async function persistTestRunResult(runId: string, result: TestResult) {
 }
 
 export async function executePlaywrightTests(config: TestExecutionConfig): Promise<TestResult[]> {
+  if (config.testType === 'multi_role_test') {
+    const { executeMultiRoleOrchestrator } = await import('@/lib/multi-role-orchestrator');
+    return executeMultiRoleOrchestrator(config);
+  }
+
   const results: TestResult[] = [];
   const platform = config.platform || 'douyin';
   const platformConfig = resolvePlatformConfig(platform);
@@ -563,14 +596,25 @@ export async function executePlaywrightTests(config: TestExecutionConfig): Promi
     );
   }
 
-  const bearerToken = getBearerTokenForPlatform(platform);
+  const usingAuthOverride = !!(config.authTokenOverride && config.authTokenOverride.trim());
+  const bearerToken = usingAuthOverride
+    ? normalizeBearerValue(config.authTokenOverride!)
+    : getBearerTokenForPlatform(platform);
   const jdConfigured =
     !!(process.env.PLAYWRIGHT_AUTH_TOKEN_JD?.trim() || process.env.PLAYWRIGHT_GSP_AUTH_TOKEN?.trim());
   const authGenericConfigured = !!process.env.PLAYWRIGHT_AUTH_TOKEN?.trim();
-  if ((platform === 'jd' || platform === 'jd-micro') && !jdConfigured && !authGenericConfigured) {
+  if (
+    (platform === 'jd' || platform === 'jd-micro') &&
+    !jdConfigured &&
+    !authGenericConfigured &&
+    !usingAuthOverride
+  ) {
     console.warn(
       '   [playwright] 京东 gsp 未配置 PLAYWRIGHT_AUTH_TOKEN_JD / PLAYWRIGHT_AUTH_TOKEN，正使用内置抖音 JWT，可能无法通过登录',
     );
+  }
+  if (usingAuthOverride) {
+    console.log('   Auth: 使用请求传入的本地 token 覆盖（未写入日志内容）');
   }
 
   const ignoreHTTPSErrors =
@@ -607,6 +651,17 @@ export async function executePlaywrightTests(config: TestExecutionConfig): Promi
     page = await context.newPage();
 
     const { runnables, skippedResults } = await buildRunnableCases(config);
+    if (!config.selectedCaseIds?.length && runnables.length) {
+      if (config.testType === 'all') {
+        console.log(
+          `   内置全量（Playwright）：${runnables.map((r) => r.caseId).join(' → ')}（all 类型不按任务关键词裁剪）`,
+        );
+      } else {
+        console.log(
+          `   Builtin caseIds: ${runnables.map((r) => r.caseId).join(', ')}（任务名称+任务描述关键词匹配，未命中则按测试类型全量）`,
+        );
+      }
+    }
 
     for (const result of skippedResults) {
       results.push(result);
@@ -663,6 +718,91 @@ function selectTestCases(testType: string): Array<keyof typeof TEST_CASES> {
     default:
       return allCases;
   }
+}
+
+const BUILTIN_ORDER: Array<keyof typeof TEST_CASES> = [
+  'HOME-001',
+  'PRODUCT-001',
+  'BATCH-001',
+  'ORDER-001',
+  'MATERIAL-001',
+];
+
+/**
+ * 未勾选库内用例时：根据任务名称 + 任务描述关键词筛选内置用例；无匹配则退回 testType 全量策略
+ * testType === 'all'：始终跑满内置 Playwright 冒烟套件，不按任务关键词裁剪
+ */
+function selectBuiltinKeysForTaskContext(
+  testType: string,
+  taskName: string | null | undefined,
+  taskDescription: string | null | undefined,
+): Array<keyof typeof TEST_CASES> {
+  if (testType === 'api') {
+    return selectTestCases(testType);
+  }
+  if (testType === 'all') {
+    return selectTestCases('all');
+  }
+  const combined = `${taskName || ''} ${taskDescriptionForInference(taskDescription)}`.trim();
+  if (!combined) {
+    return selectTestCases(testType);
+  }
+  const text = combined.toLowerCase();
+  const hits = new Set<keyof typeof TEST_CASES>();
+
+  const rules: Array<{ keys: Array<keyof typeof TEST_CASES>; test: (s: string) => boolean }> = [
+    {
+      keys: ['HOME-001'],
+      test: (s) =>
+        /home-001\b/i.test(s) ||
+        /首页/.test(s) ||
+        /\bhome\b/.test(s),
+    },
+    {
+      keys: ['PRODUCT-001'],
+      test: (s) =>
+        /product-001\b/i.test(s) ||
+        /商品(列表|管理)?/.test(s) ||
+        /列表页/.test(s) ||
+        /\b(sku|product)\b/i.test(s),
+    },
+    {
+      keys: ['BATCH-001'],
+      test: (s) =>
+        /batch-001\b/i.test(s) ||
+        /批量/.test(s) ||
+        /\bbatch\b/i.test(s) ||
+        /改(标题|价|库存)/.test(s),
+    },
+    {
+      keys: ['ORDER-001'],
+      test: (s) =>
+        /order-001\b/i.test(s) ||
+        /订单/.test(s) ||
+        /\border\b/i.test(s),
+    },
+    {
+      keys: ['MATERIAL-001'],
+      test: (s) =>
+        /material-001\b/i.test(s) ||
+        /素材/.test(s) ||
+        /(主图|水印|换图|换主图)/.test(s) ||
+        /\bmaterial\b/i.test(s),
+    },
+  ];
+
+  for (const { keys, test } of rules) {
+    if (test(text)) {
+      keys.forEach((k) => hits.add(k));
+    }
+  }
+
+  if (hits.size === 0) {
+    return selectTestCases(testType);
+  }
+
+  const ordered = BUILTIN_ORDER.filter((k) => hits.has(k));
+  return ordered.length ? ordered : selectTestCases(testType);
 }
 
 async function runSingleRunnable(
@@ -727,6 +867,14 @@ export async function updateTestRunSummary(
     where: { runId },
     select: { summary: true },
   });
+  let summaryPrev: Record<string, unknown> = {};
+  try {
+    if (existing?.summary) {
+      summaryPrev = JSON.parse(existing.summary) as Record<string, unknown>;
+    }
+  } catch {
+    summaryPrev = {};
+  }
   const preservedCaseSource =
     options?.caseSource ?? parseCaseSourceFromSummary(existing?.summary ?? null);
 
@@ -754,6 +902,7 @@ export async function updateTestRunSummary(
       failedCases,
       passRate,
       summary: JSON.stringify({
+        ...summaryPrev,
         total: totalCases,
         passed: passedCases,
         failed: failedCases,
