@@ -7,15 +7,23 @@ import { ChangeEvent, ClipboardEvent, FormEvent, useEffect, useRef, useState } f
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { HeaderFilter } from '@/components/header-filter';
+import RichTextEditor, { type RichTextEditorContent, type RichTextEditorHandle } from '@/components/rich-text-editor';
 import {
     createImportedRuleDraft,
     extractImageUrls,
     isExistingRuleLike,
+    normalizeSourceUpdatedAtValue,
     type ImportedRuleDraft,
 } from '@/lib/rule-import';
-import { RULE_TYPE_TABS } from '@/lib/rule-type-tabs';
+import {
+    RULE_TYPE_TABS,
+    getRuleTypeDefaultPlatform,
+    isTbgrRuleTypeTab,
+    normalizeRuleTypeTab,
+    type RuleTypeTab,
+} from '@/lib/rule-type-tabs';
 
-const PLATFORMS = ['淘宝', '天猫', '抖音', '小红书', '京东', '微信小店', '拼多多', '快手', '未分类'];
+const PLATFORMS = ['tbgr', '淘宝', '天猫', '抖音', '小红书', '京东', '微信小店', '拼多多', '快手', '未分类'];
 const IMPORT_ACCEPT = '.json,.csv,.xlsx,.xls';
 const PAGE_SIZE = 20;
 const platformFilterOptions = [{ value: '', label: '全部' }, ...PLATFORMS.map((item) => ({ value: item, label: item }))];
@@ -36,7 +44,52 @@ type RuleFormState = {
     cause: string;
     problemImageText: string;
     imageText: string;
+    sourceUpdatedAt: string;
 };
+
+type AutoMatchFieldKey =
+    | 'platform'
+    | 'functionName'
+    | 'failureMessage'
+    | 'failureReason'
+    | 'solution'
+    | 'remark'
+    | 'problemForm'
+    | 'affectedInfo'
+    | 'problemDescription'
+    | 'knowledgeType'
+    | 'cause'
+    | 'imageText'
+    | 'sourceUpdatedAt';
+
+type AutoMatchStatus = {
+    success: boolean;
+    text: string;
+};
+
+type AutoMatchFieldValues = Partial<Record<AutoMatchFieldKey, string | string[]>>;
+
+const AUTO_MATCH_FIELD_ALIASES: Record<AutoMatchFieldKey, string[]> = {
+    platform: ['平台', '所属平台', '适用平台', '渠道', '平台信息'],
+    functionName: ['功能', '功能点', '功能名称', '模块', '模块名称'],
+    failureMessage: ['报错信息', '失败报错', '常见问题'],
+    failureReason: ['问题原因', '失败原因'],
+    solution: ['处理方式', '解决方式'],
+    remark: ['备注', '相关jira工单', '相关jira', 'jira工单', 'jira'],
+    problemForm: ['问题状态', '问题表现形式'],
+    affectedInfo: ['淘宝工单编号', '工单编号', '被影响信息'],
+    problemDescription: ['补充信息', '补充信息（如贴图）', '问题描述'],
+    knowledgeType: ['知识点类型'],
+    cause: ['原因'],
+    imageText: ['贴图', '补充图片', '图片', '图片链接'],
+    sourceUpdatedAt: ['更新时间', '更新日期'],
+};
+
+const AUTO_MATCH_FIELD_MAP = new Map<string, AutoMatchFieldKey>(
+    Object.entries(AUTO_MATCH_FIELD_ALIASES).flatMap(([fieldKey, aliases]) =>
+        aliases.map((alias) => [normalizeAutoMatchLabel(alias), fieldKey as AutoMatchFieldKey] as const)
+    )
+);
 
 function readImageFileAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -143,9 +196,9 @@ function formatDrawerTitle(title: string): string {
     return title.replace(/^工作表：\s*/, '').trim();
 }
 
-function createEmptyFormState(): RuleFormState {
+function createEmptyFormState(defaultPlatform = PLATFORMS[0]): RuleFormState {
     return {
-        platform: PLATFORMS[0],
+        platform: defaultPlatform,
         functionName: '',
         failureMessage: '',
         failureReason: '',
@@ -158,6 +211,7 @@ function createEmptyFormState(): RuleFormState {
         cause: '',
         problemImageText: '',
         imageText: '',
+        sourceUpdatedAt: '',
     };
 }
 
@@ -172,12 +226,172 @@ function parseKnowledgeTypeValue(value: string): string[] {
     );
 }
 
+function normalizeAutoMatchLabel(value: string): string {
+    return value
+        .trim()
+        .replace(/^[\-*•\s]+/, '')
+        .replace(/[：:]+$/, '')
+        .replace(/[\s/／_()\[\]（）【】-]+/g, '')
+        .toLowerCase();
+}
+
+function resolveAutoMatchField(label: string): AutoMatchFieldKey | null {
+    return AUTO_MATCH_FIELD_MAP.get(normalizeAutoMatchLabel(label)) || null;
+}
+
+function normalizeMatchedPlatformValue(value: string): string {
+    const normalizedValue = normalizeAutoMatchLabel(value);
+    const matchedPlatform = PLATFORMS.find((platform) => normalizeAutoMatchLabel(platform) === normalizedValue);
+    return matchedPlatform || '';
+}
+
+function parseAutoMatchInput(value: string): {
+    values: Partial<Record<AutoMatchFieldKey, string>>;
+    matchedFields: AutoMatchFieldKey[];
+    explicitFields: AutoMatchFieldKey[];
+} {
+    const collected = new Map<AutoMatchFieldKey, string[]>();
+    const explicitFields = new Set<AutoMatchFieldKey>();
+    let currentField: AutoMatchFieldKey | null = null;
+
+    value.split(/\r?\n/).forEach((rawLine) => {
+        const line = rawLine.trimEnd();
+        const trimmedLine = line.trim();
+
+        if (!trimmedLine) {
+            if (currentField && collected.has(currentField)) {
+                collected.get(currentField)?.push('');
+            }
+            return;
+        }
+
+        const delimiterIndex = line.search(/[：:]/);
+        if (delimiterIndex >= 0) {
+            const label = line.slice(0, delimiterIndex);
+            const fieldKey = resolveAutoMatchField(label);
+
+            if (fieldKey) {
+                currentField = fieldKey;
+                explicitFields.add(fieldKey);
+                const fieldValue = line.slice(delimiterIndex + 1).trim();
+                const existingLines = collected.get(fieldKey) || [];
+                existingLines.push(fieldValue);
+                collected.set(fieldKey, existingLines);
+                return;
+            }
+        }
+
+        if (currentField) {
+            const existingLines = collected.get(currentField) || [];
+            existingLines.push(trimmedLine);
+            collected.set(currentField, existingLines);
+        }
+    });
+
+    const values = Object.fromEntries(
+        Array.from(collected.entries())
+            .map(([fieldKey, lines]) => [
+                fieldKey,
+                lines
+                    .join('\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim(),
+            ])
+            .filter(([, fieldValue]) => Boolean(fieldValue)),
+    ) as Partial<Record<AutoMatchFieldKey, string>>;
+
+    return {
+        values,
+        matchedFields: Object.keys(values) as AutoMatchFieldKey[],
+        explicitFields: Array.from(explicitFields),
+    };
+}
+
+function createAutoMatchedFormStateFromValues(
+    currentType: RuleTypeTab,
+    values: AutoMatchFieldValues,
+    imageSources: string[] = [],
+): {
+    form: RuleFormState;
+    matchedCount: number;
+} {
+    const nextForm = createEmptyFormState(isTbgrRuleTypeTab(currentType) ? 'tbgr' : '');
+    const normalizedValues = Object.entries(values).reduce<Partial<Record<AutoMatchFieldKey, string | string[]>>>(
+        (accumulator, [key, value]) => {
+            if (typeof value === 'string') {
+                const trimmed = value.trim();
+                if (trimmed) {
+                    accumulator[key as AutoMatchFieldKey] = trimmed;
+                }
+                return accumulator;
+            }
+
+            if (Array.isArray(value)) {
+                const normalizedList = value.map((item) => String(item).trim()).filter(Boolean);
+                if (normalizedList.length > 0) {
+                    accumulator[key as AutoMatchFieldKey] = normalizedList;
+                }
+            }
+
+            return accumulator;
+        },
+        {},
+    );
+
+    if (!isTbgrRuleTypeTab(currentType)) {
+        const platformValue = typeof normalizedValues.platform === 'string' ? normalizedValues.platform : '';
+        nextForm.platform = platformValue ? normalizeMatchedPlatformValue(platformValue) : '';
+    }
+
+    nextForm.functionName = typeof normalizedValues.functionName === 'string' ? normalizedValues.functionName : '';
+    nextForm.failureMessage = typeof normalizedValues.failureMessage === 'string' ? normalizedValues.failureMessage : '';
+    nextForm.failureReason = typeof normalizedValues.failureReason === 'string' ? normalizedValues.failureReason : '';
+    nextForm.solution = typeof normalizedValues.solution === 'string' ? normalizedValues.solution : '';
+    nextForm.remark = typeof normalizedValues.remark === 'string' ? normalizedValues.remark : '';
+    nextForm.problemForm = typeof normalizedValues.problemForm === 'string' ? normalizedValues.problemForm : '';
+    nextForm.affectedInfo = typeof normalizedValues.affectedInfo === 'string' ? normalizedValues.affectedInfo : '';
+    nextForm.problemDescription =
+        typeof normalizedValues.problemDescription === 'string' ? normalizedValues.problemDescription : '';
+    nextForm.knowledgeType = Array.isArray(normalizedValues.knowledgeType)
+        ? normalizedValues.knowledgeType.map((item) => String(item).trim()).filter(Boolean)
+        : typeof normalizedValues.knowledgeType === 'string'
+          ? parseKnowledgeTypeValue(normalizedValues.knowledgeType)
+          : [];
+    nextForm.cause = typeof normalizedValues.cause === 'string' ? normalizedValues.cause : '';
+    const normalizedImageValues = [
+        typeof normalizedValues.imageText === 'string'
+            ? extractImageUrls(normalizedValues.imageText).join('\n')
+            : Array.isArray(normalizedValues.imageText)
+              ? normalizedValues.imageText
+                    .flatMap((item) => extractImageUrls(String(item)))
+                    .join('\n')
+              : '',
+        ...imageSources,
+    ];
+    nextForm.imageText = mergeImageText(...normalizedImageValues);
+    nextForm.sourceUpdatedAt = typeof normalizedValues.sourceUpdatedAt === 'string' ? normalizedValues.sourceUpdatedAt : '';
+
+    return {
+        form: nextForm,
+        matchedCount: Object.keys(normalizedValues).length,
+    };
+}
+
+function createAutoMatchedFormState(currentType: RuleTypeTab, input: string, imageSources: string[] = []): {
+    form: RuleFormState;
+    matchedCount: number;
+} {
+    const parsed = parseAutoMatchInput(input);
+    return createAutoMatchedFormStateFromValues(currentType, parsed.values, imageSources);
+}
+
 function formatKnowledgeTypeValue(values: string[]): string {
     return values.filter(Boolean).join('、');
 }
 
 function formatRuleTitle(type: string, platform: string, functionName: string): string {
-    const normalizedType = type === '失败报错' ? '【失败报错】' : type;
+    const normalizedTab = normalizeRuleTypeTab(type);
+    const normalizedType = normalizedTab === '多平台失败报错' ? '【多平台失败报错】' : normalizedTab || type;
     const pieces = [`${normalizedType}`];
 
     if (platform) {
@@ -190,6 +404,37 @@ function formatRuleTitle(type: string, platform: string, functionName: string): 
     return pieces.join(' / ');
 }
 
+function resolveTabType(value: string): RuleTypeTab {
+    return normalizeRuleTypeTab(value) || '多平台失败报错';
+}
+
+function resolveTabDefaultPlatform(type: string): string {
+    const normalized = normalizeRuleTypeTab(type);
+    return normalized ? getRuleTypeDefaultPlatform(normalized) : PLATFORMS[0];
+}
+
+function formatRuleUpdatedAt(row: Rule): string {
+    const normalizedSourceUpdatedAt = normalizeSourceUpdatedAtValue(row.scenarios || '');
+    if (normalizedSourceUpdatedAt) {
+        return normalizedSourceUpdatedAt;
+    }
+
+    const date = new Date(row.updatedAt);
+    if (Number.isNaN(date.getTime())) {
+        return row.updatedAt;
+    }
+
+    return date.toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+    });
+}
+
 function joinImageText(urls: string[]): string {
     return urls.filter(Boolean).join('\n');
 }
@@ -200,6 +445,13 @@ function parseImageText(value: string): string {
         .map((item) => item.trim())
         .filter(Boolean)
         .join('\n');
+}
+
+function parseImageTextList(value: string): string[] {
+    return value
+        .split('\n')
+        .map((item) => item.trim())
+        .filter(Boolean);
 }
 
 function mergeImageText(...values: string[]): string {
@@ -368,7 +620,7 @@ function RuleMarkdownContent({ content }: { content: string }) {
     );
 }
 
-async function parseImportFile(file: File, sourceUrl: string): Promise<ImportedRuleDraft[]> {
+async function parseImportFile(file: File, sourceUrl: string, targetTab: RuleTypeTab): Promise<ImportedRuleDraft[]> {
     const extension = file.name.split('.').pop()?.toLowerCase();
 
     if (extension === 'json') {
@@ -395,20 +647,44 @@ async function parseImportFile(file: File, sourceUrl: string): Promise<ImportedR
     const XLSX = await import('xlsx');
     const buffer = await file.arrayBuffer();
     const workbook = XLSX.read(buffer, { type: 'array' });
-    const firstSheetName = workbook.SheetNames[0];
-    const firstSheet = workbook.Sheets[firstSheetName];
+    const matchedSheetNames = workbook.SheetNames.filter((sheetName) => normalizeRuleTypeTab(sheetName) === targetTab);
 
-    if (!firstSheet) {
-        throw new Error('未识别到表格内容');
+    if (matchedSheetNames.length === 0 && (targetTab === 'tbgr属性报错' || targetTab === 'tbgr活动报名')) {
+        const expectedSheetName = targetTab === 'tbgr属性报错' ? '属性报错' : '活动报名（试用看看）';
+        throw new Error(`当前分类仅支持导入「${expectedSheetName}」sheet`);
     }
 
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
-        defval: '',
+    const targetSheetNames = matchedSheetNames.length > 0 ? matchedSheetNames : workbook.SheetNames.slice(0, 1);
+    const drafts = targetSheetNames.flatMap((sheetName) => {
+        const worksheet = workbook.Sheets[sheetName];
+
+        if (!worksheet) {
+            return [];
+        }
+
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+            defval: '',
+        });
+
+        return rows
+            .map((row, index) =>
+                createImportedRuleDraft(
+                    {
+                        工作表: normalizeRuleTypeTab(sheetName) || targetTab,
+                        ...row,
+                    },
+                    index,
+                    sourceUrl,
+                ),
+            )
+            .filter(Boolean) as ImportedRuleDraft[];
     });
 
-    return rows
-        .map((row, index) => createImportedRuleDraft(row, index, sourceUrl))
-        .filter(Boolean) as ImportedRuleDraft[];
+    if (drafts.length === 0) {
+        throw new Error('未解析到可导入的有效数据');
+    }
+
+    return drafts;
 }
 
 export default function RulesPage() {
@@ -433,19 +709,26 @@ export default function RulesPage() {
     const [importSourceUrl, setImportSourceUrl] = useState('');
     const [dingtalkCookie, setDingtalkCookie] = useState('');
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const autoMatchEditorRef = useRef<RichTextEditorHandle | null>(null);
+    const tbgrSupplementEditorRef = useRef<RichTextEditorHandle | null>(null);
     const [form, setForm] = useState<RuleFormState>(createEmptyFormState());
+    const [autoMatchContent, setAutoMatchContent] = useState<RichTextEditorContent>({ text: '', images: [] });
+    const [autoMatchStatus, setAutoMatchStatus] = useState<AutoMatchStatus | null>(null);
+    const [autoMatching, setAutoMatching] = useState(false);
 
     const loadList = async (targetPage = page) => {
+        const normalizedActiveTab = resolveTabType(activeTypeTab);
+        const effectivePlatformFilter = isTbgrRuleTypeTab(normalizedActiveTab) ? 'tbgr' : platformFilter;
         const searchParams = new URLSearchParams({
             page: String(targetPage),
             pageSize: String(PAGE_SIZE),
         });
 
-        if (activeTypeTab) {
-            searchParams.set('type', activeTypeTab);
+        if (normalizedActiveTab) {
+            searchParams.set('type', normalizedActiveTab);
         }
-        if (platformFilter) {
-            searchParams.set('platform', platformFilter);
+        if (effectivePlatformFilter) {
+            searchParams.set('platform', effectivePlatformFilter);
         }
         if (functionFilter) {
             searchParams.set('function', functionFilter);
@@ -474,12 +757,14 @@ export default function RulesPage() {
     };
 
     const loadFunctionOptions = async () => {
+        const normalizedActiveTab = resolveTabType(activeTypeTab);
+        const effectivePlatformFilter = isTbgrRuleTypeTab(normalizedActiveTab) ? 'tbgr' : platformFilter;
         const searchParams = new URLSearchParams();
-        if (activeTypeTab) {
-            searchParams.set('type', activeTypeTab);
+        if (normalizedActiveTab) {
+            searchParams.set('type', normalizedActiveTab);
         }
-        if (platformFilter) {
-            searchParams.set('platform', platformFilter);
+        if (effectivePlatformFilter) {
+            searchParams.set('platform', effectivePlatformFilter);
         }
 
         try {
@@ -535,7 +820,9 @@ export default function RulesPage() {
     }, [activeTypeTab]);
 
     const resetForm = () => {
-        setForm(createEmptyFormState());
+        setForm(createEmptyFormState(resolveTabDefaultPlatform(activeTypeTab)));
+        setAutoMatchContent({ text: '', images: [] });
+        setAutoMatchStatus(null);
         setNextRuleCode('');
         setEditing(null);
         setFormOpen(false);
@@ -568,15 +855,125 @@ export default function RulesPage() {
         }
     };
 
+    const handleAutoMatch = async () => {
+        const imageSources = autoMatchContent.images.map((item) => item.trim()).filter(Boolean);
+        const autoMatchText = autoMatchContent.text.trim();
+        const parsedTextMatch = parseAutoMatchInput(autoMatchText);
+
+        if (!autoMatchText && imageSources.length === 0) {
+            setAutoMatchStatus({
+                success: false,
+                text: '请先输入要匹配的内容',
+            });
+            return;
+        }
+
+        setAutoMatching(true);
+        try {
+            let matchResult = createAutoMatchedFormStateFromValues(currentFormType, parsedTextMatch.values, imageSources);
+            let visionError = '';
+
+            if (imageSources.length > 0) {
+                try {
+                    const response = await fetch('/api/rules/auto-match', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            ruleType: currentFormType,
+                            text: autoMatchText,
+                            images: imageSources,
+                        }),
+                    });
+                    const data = await response.json();
+
+                    if (!response.ok) {
+                        throw new Error(data?.error || '图文识别失败');
+                    }
+
+                    const visionFields = (data?.fields || {}) as AutoMatchFieldValues;
+                    const mergedFields: AutoMatchFieldValues = {
+                        ...visionFields,
+                    };
+
+                    parsedTextMatch.explicitFields.forEach((fieldKey) => {
+                        mergedFields[fieldKey] = parsedTextMatch.values[fieldKey] ?? '';
+                    });
+
+                    matchResult = createAutoMatchedFormStateFromValues(currentFormType, mergedFields, imageSources);
+                } catch (error) {
+                    visionError = error instanceof Error ? error.message : '图文识别失败';
+                }
+            }
+
+            setForm(matchResult.form);
+
+            const statusSegments: string[] = [];
+            if (matchResult.matchedCount > 0) {
+                statusSegments.push(`已自动匹配 ${matchResult.matchedCount} 个字段`);
+            }
+            if (imageSources.length > 0) {
+                statusSegments.push(`已带入 ${imageSources.length} 张图片`);
+            }
+            if (visionError) {
+                statusSegments.push(`图片文字识别失败，已按文本内容回填`);
+            }
+
+            setAutoMatchStatus(
+                statusSegments.length > 0
+                    ? {
+                          success: matchResult.matchedCount > 0 || imageSources.length > 0,
+                          text: `${statusSegments.join('，')}，未识别到的字段已留空`,
+                      }
+                    : {
+                          success: false,
+                          text: '未识别到可匹配字段，请按“字段：内容”的格式输入',
+                      },
+            );
+        } finally {
+            setAutoMatching(false);
+        }
+    };
+
     const buildRulePayload = () => {
-        const currentType = editing?.type || activeTypeTab;
+        const currentType = resolveTabType(editing?.type || activeTypeTab);
+        const currentPlatform = isTbgrRuleTypeTab(currentType) ? 'tbgr' : form.platform.trim();
+        const tbgrSupplementContent =
+            currentType === 'tbgr属性报错'
+                ? tbgrSupplementEditorRef.current?.getContent() || {
+                      text: form.problemDescription,
+                      images: parseImageTextList(form.imageText),
+                  }
+                : null;
         const row: Record<string, unknown> = {
             工作表: currentType,
-            平台: form.platform.trim(),
             功能: form.functionName.trim(),
         };
 
-        if (currentType === '失败报错') {
+        if (currentPlatform) {
+            row['平台'] = currentPlatform;
+        }
+
+        if (currentType === 'tbgr属性报错') {
+            row['报错信息'] = form.failureMessage.trim();
+            row['问题状态'] = form.problemForm.trim();
+            row['问题原因'] = form.failureReason.trim();
+            row['处理方式'] = form.solution.trim();
+            row['补充信息'] = [
+                tbgrSupplementContent?.text.trim() || '',
+                joinImageText(tbgrSupplementContent?.images || []),
+            ]
+                .filter(Boolean)
+                .join('\n');
+            row['相关Jira/工单'] = form.remark.trim();
+            row['淘宝工单编号'] = form.affectedInfo.trim();
+            row['更新时间'] = form.sourceUpdatedAt.trim();
+        } else if (currentType === 'tbgr活动报名') {
+            row['常见问题'] = form.failureMessage.trim();
+            row['问题原因'] = form.failureReason.trim();
+            row['处理方式'] = form.solution.trim();
+            row['补充信息'] = [form.problemDescription.trim(), parseImageText(form.imageText)].filter(Boolean).join('\n');
+            row['更新时间'] = form.sourceUpdatedAt.trim();
+        } else if (currentType === '多平台失败报错') {
             row['失败报错'] = form.failureMessage.trim();
             row['失败原因'] = form.failureReason.trim();
             row['贴图'] = parseImageText(form.imageText);
@@ -606,17 +1003,22 @@ export default function RulesPage() {
 
         return {
             code: editing?.code || '',
-            title: formatRuleTitle(currentType, form.platform.trim(), form.functionName.trim()),
-            platform: form.platform.trim() || '未分类',
+            title: formatRuleTitle(currentType, currentPlatform, form.functionName.trim()),
+            platform: currentPlatform || '未分类',
             ruleType: currentType,
             content: draft.content,
-            scenarios: form.remark.trim() || null,
+            scenarios:
+                currentType === 'tbgr属性报错' || currentType === 'tbgr活动报名'
+                    ? form.sourceUpdatedAt.trim() || null
+                    : form.remark.trim() || null,
         };
     };
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
-        if (!form.platform.trim() || !form.functionName.trim()) {
+        const currentType = resolveTabType(editing?.type || activeTypeTab);
+        const currentPlatform = isTbgrRuleTypeTab(currentType) ? 'tbgr' : form.platform.trim();
+        if (!currentPlatform || !form.functionName.trim()) {
             alert('请填写平台和功能');
             return;
         }
@@ -641,9 +1043,10 @@ export default function RulesPage() {
     };
 
     const handleEdit = (r: Rule) => {
+        const normalizedType = resolveTabType(r.type || r.ruleType);
         setEditing(r);
         setForm({
-            platform: r.platform,
+            platform: isTbgrRuleTypeTab(normalizedType) ? 'tbgr' : r.platform,
             functionName: r.functionName || '',
             failureMessage: r.failureMessage || '',
             failureReason: r.failureReason || '',
@@ -656,7 +1059,10 @@ export default function RulesPage() {
             cause: r.cause || '',
             problemImageText: '',
             imageText: joinImageText(Array.from(new Set([...(r.problemImageUrls || []), ...(r.imageUrls || [])]))),
+            sourceUpdatedAt: normalizeSourceUpdatedAtValue(r.scenarios || ''),
         });
+        setAutoMatchStatus(null);
+        setAutoMatchContent({ text: '', images: [] });
         setFormOpen(true);
     };
 
@@ -680,12 +1086,14 @@ export default function RulesPage() {
     };
 
     const handleExport = async () => {
+        const normalizedActiveTab = resolveTabType(activeTypeTab);
+        const effectivePlatformFilter = isTbgrRuleTypeTab(normalizedActiveTab) ? 'tbgr' : platformFilter;
         const searchParams = new URLSearchParams({ all: 'true' });
-        if (activeTypeTab) {
-            searchParams.set('type', activeTypeTab);
+        if (normalizedActiveTab) {
+            searchParams.set('type', normalizedActiveTab);
         }
-        if (platformFilter) {
-            searchParams.set('platform', platformFilter);
+        if (effectivePlatformFilter) {
+            searchParams.set('platform', effectivePlatformFilter);
         }
         if (functionFilter) {
             searchParams.set('function', functionFilter);
@@ -720,7 +1128,7 @@ export default function RulesPage() {
 
         setImporting(true);
         try {
-            const rows = await parseImportFile(file, importSourceUrl.trim());
+            const rows = await parseImportFile(file, importSourceUrl.trim(), resolveTabType(activeTypeTab));
 
             if (rows.length === 0) {
                 throw new Error('未解析到可导入的有效数据');
@@ -762,6 +1170,7 @@ export default function RulesPage() {
                 body: JSON.stringify({
                     url: importSourceUrl.trim(),
                     cookie: dingtalkCookie.trim(),
+                    targetTab: resolveTabType(activeTypeTab),
                 }),
             });
             const data = await response.json();
@@ -799,11 +1208,21 @@ export default function RulesPage() {
     const expandedRule = list.find((item) => item.id === expandedRuleId) || null;
     const expandedRuleImages = expandedRule ? Array.from(new Set([...expandedRule.problemImageUrls, ...expandedRule.imageUrls])) : [];
     const functionFilterOptions = [{ value: '', label: '全部' }, ...functionOptions.map((item) => ({ value: item, label: item }))];
-    const hasActiveFilter = Boolean(platformFilter || functionFilter);
-    const currentFormType = editing?.type || activeTypeTab;
-    const isProblemFormTab = activeTypeTab === '【问题表现形式】相关知识点';
-    const isRuleKnowledgeTab = activeTypeTab === '【规则】相关知识点';
-    const tableColumnCount = isProblemFormTab ? 10 : isRuleKnowledgeTab ? 9 : 8;
+    const hasActiveFilter = Boolean(functionFilter || (!isTbgrRuleTypeTab(activeTypeTab) && platformFilter));
+    const currentFormType = resolveTabType(editing?.type || activeTypeTab);
+    const isTbgrAttrTab = resolveTabType(activeTypeTab) === 'tbgr属性报错';
+    const isTbgrActivityTab = resolveTabType(activeTypeTab) === 'tbgr活动报名';
+    const isProblemFormTab = resolveTabType(activeTypeTab) === '【问题表现形式】相关知识点';
+    const isRuleKnowledgeTab = resolveTabType(activeTypeTab) === '【规则】相关知识点';
+    const tableColumnCount = isTbgrAttrTab
+        ? 10
+        : isTbgrActivityTab
+          ? 6
+          : isProblemFormTab
+            ? 10
+            : isRuleKnowledgeTab
+              ? 9
+              : 8;
     const baseKnowledgeTypeOptions = currentFormType === '【问题表现形式】相关知识点' ? PROBLEM_KNOWLEDGE_TYPE_OPTIONS : RULE_KNOWLEDGE_TYPE_OPTIONS;
     const knowledgeTypeOptions = Array.from(new Set([...baseKnowledgeTypeOptions, ...form.knowledgeType]));
 
@@ -832,6 +1251,15 @@ export default function RulesPage() {
             </div>
         );
     };
+
+    const renderSupplementCell = (text: string, urls: string[], title: string) => (
+        <div className="space-y-2">
+            <div className="whitespace-pre-wrap break-words text-slate-700">
+                {summarizeCellText(text, 72)}
+            </div>
+            {urls.length > 0 ? renderImageCell(urls, title) : null}
+        </div>
+    );
 
     return (
         <div>
@@ -905,6 +1333,13 @@ export default function RulesPage() {
             {showOnlineSyncForm && (
                 <div className="card mb-4 p-4">
                     <div className="space-y-3">
+                        {(resolveTabType(activeTypeTab) === 'tbgr属性报错' || resolveTabType(activeTypeTab) === 'tbgr活动报名') && (
+                            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                                {resolveTabType(activeTypeTab) === 'tbgr属性报错'
+                                    ? '当前 tab 仅同步钉钉在线表格里的「属性报错」sheet。'
+                                    : '当前 tab 仅同步钉钉在线表格里的「活动报名（试用看看）」sheet。'}
+                            </div>
+                        )}
                         <label className="block">
                             <span className="text-sm font-medium text-slate-700">钉钉表格链接</span>
                             <input
@@ -978,21 +1413,69 @@ export default function RulesPage() {
                             </button>
                         </div>
                         <div className="flex-1 overflow-y-auto px-6 py-4">
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <label className="block">
-                                    <span className="text-sm font-medium text-slate-700">所属平台 *</span>
-                                    <select
-                                        value={form.platform}
-                                        onChange={(e) => setForm({ ...form, platform: e.target.value })}
-                                        className="input-base mt-1.5"
-                                    >
-                                        {PLATFORMS.map((p) => (
-                                            <option key={p} value={p}>
-                                                {p}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
+                            <div className="rounded-2xl border border-indigo-100 bg-white px-4 py-4 shadow-sm">
+                                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                                    <div>
+                                        <div className="text-sm font-semibold text-slate-800">自动匹配输入框</div>
+                                        <p className="mt-1 text-xs leading-5 text-slate-500">
+                                            支持直接粘贴钉钉图文消息、截图或“字段：内容”格式文本，点击匹配后会自动填入下方字段。
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={handleAutoMatch}
+                                            disabled={autoMatching || (!autoMatchContent.text.trim() && autoMatchContent.images.length === 0)}
+                                            className="btn-secondary min-w-[92px] disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                            {autoMatching ? '匹配中...' : '匹配'}
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="mt-3">
+                                    <RichTextEditor
+                                        ref={autoMatchEditorRef}
+                                        minHeight={150}
+                                        placeholder="输入内容匹配字段，支持直接复制钉钉图文消息或粘贴截图"
+                                        showImageUploadButton={false}
+                                        helperText="支持直接粘贴 / 拖拽截图，图片会在输入框中直接预览"
+                                        onContentChange={(content) => {
+                                            setAutoMatchContent(content);
+                                            setAutoMatchStatus(null);
+                                        }}
+                                    />
+                                </div>
+                                {autoMatchStatus && (
+                                    <p className={`mt-2 text-xs ${autoMatchStatus.success ? 'text-emerald-600' : 'text-amber-600'}`}>
+                                        {autoMatchStatus.text}
+                                    </p>
+                                )}
+                            </div>
+                            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                                {isTbgrRuleTypeTab(currentFormType) ? (
+                                    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+                                        <span className="text-sm font-medium text-slate-700">所属平台</span>
+                                        <div className="mt-2 inline-flex rounded-full bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-700">
+                                            tbgr
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">所属平台 *</span>
+                                        <select
+                                            value={form.platform}
+                                            onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                                            className="input-base mt-1.5"
+                                        >
+                                            <option value="">请选择平台</option>
+                                            {PLATFORMS.map((p) => (
+                                                <option key={p} value={p}>
+                                                    {p}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                )}
                                 <label className="block">
                                     <span className="text-sm font-medium text-slate-700">功能 *</span>
                                     <input
@@ -1003,7 +1486,152 @@ export default function RulesPage() {
                                     />
                                 </label>
                             </div>
-                            {currentFormType === '失败报错' ? (
+                            {currentFormType === 'tbgr属性报错' ? (
+                                <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                                    <label className="block sm:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">报错信息</span>
+                                        <textarea
+                                            value={form.failureMessage}
+                                            onChange={(e) => setForm({ ...form, failureMessage: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[110px]"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">问题状态</span>
+                                        <input
+                                            type="text"
+                                            value={form.problemForm}
+                                            onChange={(e) => setForm({ ...form, problemForm: e.target.value })}
+                                            className="input-base mt-1.5"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">淘宝工单编号</span>
+                                        <input
+                                            type="text"
+                                            value={form.affectedInfo}
+                                            onChange={(e) => setForm({ ...form, affectedInfo: e.target.value })}
+                                            className="input-base mt-1.5"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">问题原因</span>
+                                        <textarea
+                                            value={form.failureReason}
+                                            onChange={(e) => setForm({ ...form, failureReason: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[120px]"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">处理方式</span>
+                                        <textarea
+                                            value={form.solution}
+                                            onChange={(e) => setForm({ ...form, solution: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[120px]"
+                                        />
+                                    </label>
+                                    <label className="block sm:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">补充信息（如贴图）</span>
+                                        <div className="mt-1.5">
+                                            <RichTextEditor
+                                                ref={tbgrSupplementEditorRef}
+                                                minHeight={180}
+                                                initialText={form.problemDescription}
+                                                initialImages={parseImageTextList(form.imageText)}
+                                                placeholder="支持输入补充说明，或直接粘贴钉钉图文消息 / 截图"
+                                                helperText="支持粘贴 / 拖拽图片，也可插入图片，图片会在输入框中直接预览"
+                                            />
+                                        </div>
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">相关Jira/工单</span>
+                                        <textarea
+                                            value={form.remark}
+                                            onChange={(e) => setForm({ ...form, remark: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[110px]"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">更新时间</span>
+                                        <input
+                                            type="text"
+                                            value={form.sourceUpdatedAt}
+                                            onChange={(e) => setForm({ ...form, sourceUpdatedAt: e.target.value })}
+                                            className="input-base mt-1.5"
+                                            placeholder="例如：2026-04-16 14:30"
+                                        />
+                                    </label>
+                                </div>
+                            ) : currentFormType === 'tbgr活动报名' ? (
+                                <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                                    <label className="block sm:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">常见问题</span>
+                                        <textarea
+                                            value={form.failureMessage}
+                                            onChange={(e) => setForm({ ...form, failureMessage: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[110px]"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">问题原因</span>
+                                        <textarea
+                                            value={form.failureReason}
+                                            onChange={(e) => setForm({ ...form, failureReason: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[120px]"
+                                        />
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">处理方式</span>
+                                        <textarea
+                                            value={form.solution}
+                                            onChange={(e) => setForm({ ...form, solution: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[120px]"
+                                        />
+                                    </label>
+                                    <label className="block sm:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">补充信息</span>
+                                        <textarea
+                                            value={form.problemDescription}
+                                            onChange={(e) => setForm({ ...form, problemDescription: e.target.value })}
+                                            className="input-base mt-1.5 min-h-[110px]"
+                                        />
+                                    </label>
+                                    <label className="block sm:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">补充图片</span>
+                                        <textarea
+                                            value={form.imageText}
+                                            onChange={(e) => setForm({ ...form, imageText: e.target.value })}
+                                            onPaste={handleImagePaste}
+                                            className="input-base mt-1.5 min-h-[110px]"
+                                            placeholder="支持粘贴截图或每行一个图片 URL"
+                                        />
+                                        {extractImageUrls(form.imageText).length > 0 && (
+                                            <div className="mt-2 flex flex-wrap gap-2">
+                                                {extractImageUrls(form.imageText).map((url) => (
+                                                    <button
+                                                        key={url}
+                                                        type="button"
+                                                        onClick={() => setPreviewImageUrl(url)}
+                                                        className="overflow-hidden rounded border border-slate-200"
+                                                    >
+                                                        <img src={url} alt="补充图片预览" className="h-14 w-14 object-cover" />
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </label>
+                                    <label className="block">
+                                        <span className="text-sm font-medium text-slate-700">更新时间</span>
+                                        <input
+                                            type="text"
+                                            value={form.sourceUpdatedAt}
+                                            onChange={(e) => setForm({ ...form, sourceUpdatedAt: e.target.value })}
+                                            className="input-base mt-1.5"
+                                            placeholder="例如：2026-04-16 14:30"
+                                        />
+                                    </label>
+                                </div>
+                            ) : currentFormType === '多平台失败报错' ? (
                                 <div className="mt-6 grid gap-4 sm:grid-cols-2">
                                     <label className="block sm:col-span-2">
                                         <span className="text-sm font-medium text-slate-700">失败报错</span>
@@ -1181,28 +1809,66 @@ export default function RulesPage() {
                         <div className="overflow-x-auto">
                             <table
                                 className={`w-full text-xs sm:text-sm ${
-                                    isProblemFormTab || isRuleKnowledgeTab ? 'min-w-[1560px]' : 'min-w-[1360px]'
+                                    isTbgrAttrTab
+                                        ? 'min-w-[1680px]'
+                                        : isTbgrActivityTab
+                                          ? 'min-w-[1320px]'
+                                          : isProblemFormTab || isRuleKnowledgeTab
+                                            ? 'min-w-[1560px]'
+                                            : 'min-w-[1360px]'
                                 }`}
                             >
                                 <thead className="bg-slate-50">
                                     <tr>
-                                        <th className="p-3 text-left">
-                                            <HeaderFilter
-                                                label="平台"
-                                                options={platformFilterOptions}
-                                                value={platformFilter}
-                                                onChange={setPlatformFilter}
-                                            />
-                                        </th>
-                                        <th className="p-3 text-left">
-                                            <HeaderFilter
-                                                label="功能"
-                                                options={functionFilterOptions}
-                                                value={functionFilter}
-                                                onChange={setFunctionFilter}
-                                            />
-                                        </th>
-                                        {isProblemFormTab ? (
+                                        {isTbgrAttrTab || isTbgrActivityTab ? (
+                                            <>
+                                                <th className="p-3 text-left">
+                                                    <HeaderFilter
+                                                        label="功能"
+                                                        options={functionFilterOptions}
+                                                        value={functionFilter}
+                                                        onChange={setFunctionFilter}
+                                                    />
+                                                </th>
+                                                {isTbgrAttrTab ? (
+                                                    <>
+                                                        <th className="p-3 text-left font-medium text-slate-600">报错信息</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">问题状态</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">问题原因</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">处理方式</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">补充信息（如贴图）</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">相关Jira/工单</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">淘宝工单编号</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">更新时间</th>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <th className="p-3 text-left font-medium text-slate-600">常见问题</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">补充信息（如贴图）</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">问题原因</th>
+                                                        <th className="p-3 text-left font-medium text-slate-600">处理方式</th>
+                                                    </>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <>
+                                                <th className="p-3 text-left">
+                                                    <HeaderFilter
+                                                        label="平台"
+                                                        options={platformFilterOptions}
+                                                        value={platformFilter}
+                                                        onChange={setPlatformFilter}
+                                                    />
+                                                </th>
+                                                <th className="p-3 text-left">
+                                                    <HeaderFilter
+                                                        label="功能"
+                                                        options={functionFilterOptions}
+                                                        value={functionFilter}
+                                                        onChange={setFunctionFilter}
+                                                    />
+                                                </th>
+                                                {isProblemFormTab ? (
                                             <>
                                                 <th className="p-3 text-left font-medium text-slate-600">问题表现形式</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">被影响信息</th>
@@ -1212,7 +1878,7 @@ export default function RulesPage() {
                                                 <th className="p-3 text-left font-medium text-slate-600">原因</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">解决方式</th>
                                             </>
-                                        ) : isRuleKnowledgeTab ? (
+                                                ) : isRuleKnowledgeTab ? (
                                             <>
                                                 <th className="p-3 text-left font-medium text-slate-600">知识点类型</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">被影响信息</th>
@@ -1221,13 +1887,15 @@ export default function RulesPage() {
                                                 <th className="p-3 text-left font-medium text-slate-600">原因</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">解决方式</th>
                                             </>
-                                        ) : (
+                                                ) : (
                                             <>
                                                 <th className="p-3 text-left font-medium text-slate-600">失败报错</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">失败原因</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">贴图</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">解决方式</th>
                                                 <th className="p-3 text-left font-medium text-slate-600">备注</th>
+                                            </>
+                                                )}
                                             </>
                                         )}
                                         <th className="p-3 text-left font-medium text-slate-600">操作</th>
@@ -1237,7 +1905,11 @@ export default function RulesPage() {
                                     {list.length === 0 ? (
                                         <tr className="border-t border-slate-100">
                                             <td colSpan={tableColumnCount} className="px-6 py-12 text-center text-sm text-slate-500">
-                                                {hasActiveFilter ? '当前筛选条件下暂无数据，请重新选择平台或功能。' : '暂无规则，点击「新增规则」或导入钉钉表格添加。'}
+                                                {hasActiveFilter
+                                                    ? isTbgrRuleTypeTab(activeTypeTab)
+                                                        ? '当前筛选条件下暂无数据，请重新选择功能。'
+                                                        : '当前筛选条件下暂无数据，请重新选择平台或功能。'
+                                                    : '暂无规则，点击「新增规则」或导入钉钉表格添加。'}
                                             </td>
                                         </tr>
                                     ) : (
@@ -1247,11 +1919,37 @@ export default function RulesPage() {
 
                                             return (
                                                 <tr key={row.id} className="border-t border-slate-100 align-top hover:bg-slate-50">
-                                                    <td className="p-3">
-                                                        <span className="badge-slate">{row.platform || '-'}</span>
-                                                    </td>
-                                                    <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.functionName, 24)}</td>
-                                                    {isProblemFormTab ? (
+                                                    {isTbgrAttrTab ? (
+                                                        <>
+                                                            <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.functionName, 24)}</td>
+                                                            <td className="max-w-[260px] p-3 text-slate-700">{summarizeCellText(row.failureMessage, 56)}</td>
+                                                            <td className="max-w-[160px] p-3 text-slate-700">{summarizeCellText(row.problemForm, 28)}</td>
+                                                            <td className="max-w-[240px] p-3 text-slate-700">{summarizeCellText(row.failureReason, 56)}</td>
+                                                            <td className="max-w-[240px] p-3 text-slate-700">{summarizeCellText(row.solution, 56)}</td>
+                                                            <td className="max-w-[280px] p-3">
+                                                                {renderSupplementCell(row.problemDescription, mergedKnowledgeImageUrls, row.title)}
+                                                            </td>
+                                                            <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.remark, 48)}</td>
+                                                            <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.affectedInfo, 32)}</td>
+                                                            <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(formatRuleUpdatedAt(row), 32)}</td>
+                                                        </>
+                                                    ) : isTbgrActivityTab ? (
+                                                        <>
+                                                            <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.functionName, 24)}</td>
+                                                            <td className="max-w-[280px] p-3 text-slate-700">{summarizeCellText(row.failureMessage, 56)}</td>
+                                                            <td className="max-w-[300px] p-3">
+                                                                {renderSupplementCell(row.problemDescription, mergedKnowledgeImageUrls, row.title)}
+                                                            </td>
+                                                            <td className="max-w-[240px] p-3 text-slate-700">{summarizeCellText(row.failureReason, 56)}</td>
+                                                            <td className="max-w-[240px] p-3 text-slate-700">{summarizeCellText(row.solution, 56)}</td>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <td className="p-3">
+                                                                <span className="badge-slate">{row.platform || '-'}</span>
+                                                            </td>
+                                                            <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.functionName, 24)}</td>
+                                                            {isProblemFormTab ? (
                                                         <>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.problemForm, 40)}</td>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.affectedInfo, 40)}</td>
@@ -1261,7 +1959,7 @@ export default function RulesPage() {
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.cause, 48)}</td>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.solution, 48)}</td>
                                                         </>
-                                                    ) : isRuleKnowledgeTab ? (
+                                                            ) : isRuleKnowledgeTab ? (
                                                         <>
                                                             <td className="max-w-[180px] p-3 text-slate-700">{summarizeCellText(row.knowledgeType, 28)}</td>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.affectedInfo, 40)}</td>
@@ -1270,13 +1968,15 @@ export default function RulesPage() {
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.cause, 48)}</td>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.solution, 48)}</td>
                                                         </>
-                                                    ) : (
+                                                            ) : (
                                                         <>
                                                             <td className="max-w-[260px] p-3 text-slate-700">{summarizeCellText(row.failureMessage, 56)}</td>
                                                             <td className="max-w-[280px] p-3 text-slate-700">{summarizeCellText(row.failureReason, 72)}</td>
                                                             <td className="p-3">{renderImageCell(row.imageUrls, row.title)}</td>
                                                             <td className="max-w-[280px] p-3 text-slate-700">{summarizeCellText(row.solution, 72)}</td>
                                                             <td className="max-w-[220px] p-3 text-slate-700">{summarizeCellText(row.remark, 48)}</td>
+                                                        </>
+                                                            )}
                                                         </>
                                                     )}
                                                     <td className="p-3">
