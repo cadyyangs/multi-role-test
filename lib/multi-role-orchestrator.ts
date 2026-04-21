@@ -1,7 +1,8 @@
 /**
  * multi-role-test 本机编排：调用 ~/.openclaw/workspace/multi-role-test/scripts/orchestrate.js
  * 与 scripts/run-qa-regression.js 一致，将任务名称/描述写入临时需求文件后执行编排，并解析 results 目录产物写入 TestResult
- * 子进程继承 process.env；OpenClaw 2026+ 无 openclaw run 时可在 .env.local 设置 OPENCLAW_RUN_CMD 供 orchestrate 使用
+ * 子进程继承 process.env；OpenClaw 2026+ 无 openclaw run 时可在 .env.local 设置 OPENCLAW_RUN_CMD 供 orchestrate 使用。
+ * 配置 GUANGDADA_OPENCLAW_REMOTE_* 时，scripts/openclaw-invoke-role.js 只走远程 HTTP，不执行本机 npx openclaw。
  */
 
 import { execFileSync } from 'child_process';

@@ -16,7 +16,7 @@ if [ -s "$HOME/.nvm/nvm.sh" ]; then
   unset npm_config_prefix
   unset NPM_CONFIG_PREFIX
   source "$HOME/.nvm/nvm.sh"
-  nvm use 18 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || true
+  nvm use 22 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || nvm use 18 >/dev/null 2>&1 || true
 fi
 
 v=$(node -p "process.versions.node")

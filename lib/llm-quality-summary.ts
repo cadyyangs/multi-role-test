@@ -25,8 +25,8 @@ function resolveApiUrl(): string {
 }
 
 function resolveTextModel(): string {
-    // 百炼默认使用 qwen-plus
-    return OPENAI_MODEL || 'qwen-plus';
+    // 百炼默认使用 qwen-turbo，避免 qwen-plus 免费额度耗尽时直接 403
+    return OPENAI_MODEL || 'qwen-turbo';
 }
 
 export type QualityIndicator = {

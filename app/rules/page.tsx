@@ -29,6 +29,20 @@ const PAGE_SIZE = 20;
 const platformFilterOptions = [{ value: '', label: '全部' }, ...PLATFORMS.map((item) => ({ value: item, label: item }))];
 const RULE_KNOWLEDGE_TYPE_OPTIONS = ['订购相关', '平台规则', '权益方面', '软件规则'];
 const PROBLEM_KNOWLEDGE_TYPE_OPTIONS = ['产品规则', '平台规则', '接口限制'];
+const DINGTALK_DOC_URL_BY_TAB: Record<RuleTypeTab, string> = {
+    tbgr属性报错:
+        'https://alidocs.dingtalk.com/i/nodes/m0Xw6OYE4D7VLnjLEx7d8Rq13rbjgPM5?corpId=ding83dadd079c89205535c2f4657eb6378f&utm_medium=im_card&iframeQuery=utm_medium%3Dim_card%26utm_source%3Dim&utm_scene=team_space&utm_source=im',
+    tbgr活动报名:
+        'https://alidocs.dingtalk.com/i/nodes/m0Xw6OYE4D7VLnjLEx7d8Rq13rbjgPM5?corpId=ding83dadd079c89205535c2f4657eb6378f&utm_medium=im_card&iframeQuery=utm_medium%3Dim_card%26utm_source%3Dim&utm_scene=team_space&utm_source=im',
+    多平台失败报错:
+        'https://alidocs.dingtalk.com/i/nodes/ROGpvEna5YQWmzQ2340YV4ykmK3zoB27?cid=3690968%3A176735081&utm_source=im&utm_scene=team_space&iframeQuery=utm_medium%3Dim_card%26utm_source%3Dim&utm_medium=im_card&corpId=ding83dadd079c89205535c2f4657eb6378f',
+    '【问题表现形式】相关知识点':
+        'https://alidocs.dingtalk.com/i/nodes/ROGpvEna5YQWmzQ2340YV4ykmK3zoB27?cid=3690968%3A176735081&utm_source=im&utm_scene=team_space&iframeQuery=utm_medium%3Dim_card%26utm_source%3Dim&utm_medium=im_card&corpId=ding83dadd079c89205535c2f4657eb6378f',
+    '【规则】相关知识点':
+        'https://alidocs.dingtalk.com/i/nodes/ROGpvEna5YQWmzQ2340YV4ykmK3zoB27?cid=3690968%3A176735081&utm_source=im&utm_scene=team_space&iframeQuery=utm_medium%3Dim_card%26utm_source%3Dim&utm_medium=im_card&corpId=ding83dadd079c89205535c2f4657eb6378f',
+};
+
+type SyncDirection = 'import' | 'export' | 'bidirectional';
 
 type RuleFormState = {
     platform: string;
@@ -708,6 +722,7 @@ export default function RulesPage() {
     const [showOnlineSyncForm, setShowOnlineSyncForm] = useState(false);
     const [importSourceUrl, setImportSourceUrl] = useState('');
     const [dingtalkCookie, setDingtalkCookie] = useState('');
+    const [syncDirection, setSyncDirection] = useState<SyncDirection>('bidirectional');
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const autoMatchEditorRef = useRef<RichTextEditorHandle | null>(null);
     const tbgrSupplementEditorRef = useRef<RichTextEditorHandle | null>(null);
@@ -1145,7 +1160,9 @@ export default function RulesPage() {
                 throw new Error(data?.error || '导入失败');
             }
 
-            alert(`已导入 ${data.importedCount} 条规则，跳过 ${data.skippedCount} 条无效数据`);
+            alert(
+                `已新增 ${data.importedCount || 0} 条规则，更新 ${data.updatedCount || 0} 条，重复过滤 ${data.duplicateCount || 0} 条，跳过 ${data.skippedCount || 0} 条`
+            );
             setImportSourceUrl('');
             await loadLastPage();
         } catch (err) {
@@ -1171,6 +1188,7 @@ export default function RulesPage() {
                     url: importSourceUrl.trim(),
                     cookie: dingtalkCookie.trim(),
                     targetTab: resolveTabType(activeTypeTab),
+                    direction: syncDirection,
                 }),
             });
             const data = await response.json();
@@ -1180,7 +1198,23 @@ export default function RulesPage() {
             }
 
             const sheetNames = Array.isArray(data.workbookSheetNames) ? data.workbookSheetNames.join('、') : '';
-            alert(`已从在线钉钉表格导入 ${data.importedCount} 条规则${sheetNames ? `，工作表：${sheetNames}` : ''}`);
+            const localSync = data?.localSync || {};
+            const remoteSync = data?.remoteSync || {};
+            const segments: string[] = [];
+
+            if (syncDirection === 'import' || syncDirection === 'bidirectional') {
+                segments.push(
+                    `在线文档 -> 本地：新增 ${localSync.importedCount || 0} 条，更新 ${localSync.updatedCount || 0} 条，重复过滤 ${localSync.duplicateCount || 0} 条`
+                );
+            }
+
+            if (syncDirection === 'export' || syncDirection === 'bidirectional') {
+                segments.push(
+                    `本地 -> 在线文档：新增 ${remoteSync.importedCount || 0} 行，更新 ${remoteSync.updatedCount || 0} 行，重复过滤 ${remoteSync.duplicateCount || 0} 行`
+                );
+            }
+
+            alert(`${segments.join('；')}${sheetNames ? `；工作表：${sheetNames}` : ''}`);
             setShowOnlineSyncForm(false);
             await loadLastPage();
         } catch (err) {
@@ -1214,6 +1248,7 @@ export default function RulesPage() {
     const isTbgrActivityTab = resolveTabType(activeTypeTab) === 'tbgr活动报名';
     const isProblemFormTab = resolveTabType(activeTypeTab) === '【问题表现形式】相关知识点';
     const isRuleKnowledgeTab = resolveTabType(activeTypeTab) === '【规则】相关知识点';
+    const defaultDingTalkUrl = DINGTALK_DOC_URL_BY_TAB[resolveTabType(activeTypeTab) as RuleTypeTab] || '';
     const tableColumnCount = isTbgrAttrTab
         ? 10
         : isTbgrActivityTab
@@ -1315,7 +1350,10 @@ export default function RulesPage() {
                     </button>
                     <button
                         type="button"
-                        onClick={() => setShowOnlineSyncForm((current) => !current)}
+                        onClick={() => {
+                            setImportSourceUrl((current) => current || defaultDingTalkUrl);
+                            setShowOnlineSyncForm((current) => !current);
+                        }}
                         className="btn-secondary"
                         disabled={importing || onlineImporting}
                     >
@@ -1348,6 +1386,22 @@ export default function RulesPage() {
                                 onChange={(e) => setImportSourceUrl(e.target.value)}
                                 className="input-base mt-1.5"
                             />
+                        </label>
+
+                        <label className="block">
+                            <span className="text-sm font-medium text-slate-700">同步方向</span>
+                            <select
+                                value={syncDirection}
+                                onChange={(e) => setSyncDirection(e.target.value as SyncDirection)}
+                                className="input-base mt-1.5"
+                            >
+                                <option value="bidirectional">双向同步（默认）</option>
+                                <option value="import">仅在线文档同步到本地</option>
+                                <option value="export">仅本地知识库同步到在线文档</option>
+                            </select>
+                            <p className="mt-1.5 text-xs text-slate-500">
+                                当前 tab 会自动使用对应文档和 sheet；重复规则按编号、标题和核心字段自动过滤。
+                            </p>
                         </label>
 
                         <label className="block">
@@ -1403,6 +1457,9 @@ export default function RulesPage() {
                                 <div className="mt-2.5 inline-flex rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700">
                                     当前分类：{currentFormType}
                                 </div>
+                                {!editing && nextRuleCode ? (
+                                    <p className="mt-2 text-xs text-slate-500">保存时将分配规则编号：{nextRuleCode}</p>
+                                ) : null}
                             </div>
                             <button
                                 type="button"

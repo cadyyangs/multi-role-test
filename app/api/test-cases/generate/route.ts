@@ -9,7 +9,7 @@ import { inferPathFromModuleAndCaseId } from '@/lib/playwright-runner';
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const OPENAI_API_BASE = process.env.OPENAI_API_BASE || 'https://api.openai.com';
-const OPENAI_MODEL = process.env.OPENAI_MODEL; // 文本模型，阿里云百炼用 qwen-plus
+const OPENAI_MODEL = process.env.OPENAI_MODEL; // 文本模型，阿里云百炼默认用 qwen-turbo
 const OPENAI_VISION_MODEL = process.env.OPENAI_VISION_MODEL; // 视觉模型，阿里云百炼用 qwen-vl-plus
 const CONFLUENCE_BASE = process.env.CONFLUENCE_DOMAIN || 'doc.huanleguang.com';
 const CONFLUENCE_API_PATH = process.env.CONFLUENCE_API_PATH || '/rest/api';
@@ -252,7 +252,7 @@ export async function POST(request: NextRequest) {
         // 阿里云百炼 base 已含 /v1，避免重复拼接
         const base = OPENAI_API_BASE.replace(/\/$/, '');
         const apiUrl = base.includes('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-        const textModel = OPENAI_MODEL || (base.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini');
+        const textModel = OPENAI_MODEL || (base.includes('dashscope') ? 'qwen-turbo' : 'gpt-4o-mini');
         const visionModel = OPENAI_VISION_MODEL || (base.includes('dashscope') ? 'qwen-vl-plus' : 'gpt-4o');
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 120000);

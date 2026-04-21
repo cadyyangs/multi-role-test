@@ -24,8 +24,7 @@ type IssueCategory =
     | '未知或混合问题';
 
 type PlatformOption =
-    | '淘宝'
-    | '天猫'
+    | 'tbgr'
     | '抖音'
     | '京东'
     | '小红书'
@@ -38,9 +37,13 @@ type PlatformOption =
     | '有赞'
     ;
 
+type ExecutionMode = 'knowledge' | 'openclaw';
+
 type GuangdadaResponse = {
     success: boolean;
     data?: {
+        executionMode: ExecutionMode;
+        executionLabel: string;
         platformHint: string;
         functionScenario: FunctionScenario;
         issueCategory: IssueCategory;
@@ -57,11 +60,20 @@ type GuangdadaResponse = {
         followUpChecklist: string[];
         merchantServiceScript: string;
         verificationNote: string;
+        structuredReply: {
+            text: string;
+            sections: Array<{
+                key: 'summary' | 'reason' | 'solution' | 'actions' | 'missing' | 'human';
+                title: string;
+                items: string[];
+            }>;
+        };
         matchedKnowledge: {
             title: string;
             sourceLabel: string;
             platform: string;
             platformMatched: boolean;
+            tabType: string;
             module: string;
             functionName: string;
             failureMessage: string;
@@ -96,6 +108,34 @@ type GuangdadaResponse = {
             description: string;
             suggestedAction: string;
         } | null;
+        analysisTrace: {
+            knowledge: {
+                matched: boolean;
+                support: string[];
+                topMatchTitle: string;
+            };
+            codebase: {
+                attempted: boolean;
+                roots: string[];
+                hit: boolean;
+                snippetCount: number;
+                summary: string;
+            };
+            llm: {
+                attempted: boolean;
+                used: boolean;
+                model: string;
+                reason: string;
+            };
+        };
+        openclaw: {
+            requested: boolean;
+            status: 'skipped' | 'success' | 'failed';
+            agentId: string;
+            commandPreview: string;
+            durationMs: number;
+            error: string | null;
+        };
         matchedScenarios: Array<{
             id: string;
             code: string;
@@ -125,10 +165,14 @@ type PingCodeDraftResponse = {
     error?: string;
 };
 
+type GuangdadaAnalysisTrace = NonNullable<GuangdadaResponse['data']>['analysisTrace'];
+
 type PastedImagePreview = {
     id: string;
     src: string;
     name: string;
+    file?: File | null;
+    uploadedUrl?: string | null;
 };
 
 const FUNCTION_SCENARIO_OPTIONS: FunctionScenario[] = [
@@ -155,8 +199,7 @@ const ISSUE_CATEGORY_OPTIONS: IssueCategory[] = [
 ];
 
 const PLATFORM_OPTIONS: PlatformOption[] = [
-    '淘宝',
-    '天猫',
+    'tbgr',
     '抖音',
     '京东',
     '小红书',
@@ -169,8 +212,43 @@ const PLATFORM_OPTIONS: PlatformOption[] = [
     '有赞',
 ];
 
+function buildAnalysisTraceLabel(
+    trace: GuangdadaAnalysisTrace | undefined,
+) {
+    if (!trace) {
+        return '知识库';
+    }
+
+    const parts = ['知识库'];
+    if (trace.codebase.hit) {
+        parts.push('代码仓库');
+    } else if (trace.codebase.attempted) {
+        parts.push('代码仓库（已检索）');
+    }
+    if (trace.llm.used) {
+        parts.push(`LLM（${trace.llm.model}）`);
+    } else if (trace.llm.attempted) {
+        parts.push('LLM（已回退）');
+    }
+    return parts.join(' -> ');
+}
+
+function formatLlmTrace(trace: GuangdadaAnalysisTrace['llm'] | undefined) {
+    if (!trace) {
+        return '未记录';
+    }
+    if (trace.used) {
+        return `已参与归纳（${trace.model}）`;
+    }
+    if (trace.attempted) {
+        return trace.reason ? `调用后已回退：${trace.reason}` : '调用后已回退';
+    }
+    return trace.reason || '未参与';
+}
+
 export default function GuangdadaPage() {
     const [text, setText] = useState('');
+    const [executionMode, setExecutionMode] = useState<ExecutionMode>('knowledge');
     const [pastedImages, setPastedImages] = useState<PastedImagePreview[]>([]);
     const [loading, setLoading] = useState(false);
     const [correctionLoading, setCorrectionLoading] = useState(false);
@@ -238,6 +316,7 @@ export default function GuangdadaPage() {
         setPingcodeResult(null);
         setSelectedPingCodeMode(null);
         try {
+            const screenshotRefs = await resolvePastedImageRefs(pastedImages);
             const mergedOverrides = {
                 platformHint: selectedPlatform ?? undefined,
                 functionScenario: taxonomyOverrides?.functionScenario,
@@ -253,6 +332,8 @@ export default function GuangdadaPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     text,
+                    mode: executionMode,
+                    screenshotRefs,
                     manualOwner: { name: '沐汐', userId: 'muxi_staff_id' },
                     taxonomyOverrides: hasOverrides ? mergedOverrides : undefined,
                 }),
@@ -318,6 +399,7 @@ export default function GuangdadaPage() {
     };
 
     const resultData = result?.success ? result.data : undefined;
+    const knowledgeFieldLabels = getKnowledgeFieldLabels(resultData?.matchedKnowledge?.tabType || '');
     const hasManualTaxonomyChanges = Boolean(
         resultData &&
             ((selectedPlatform !== null && selectedPlatform !== resultData.platformHint) ||
@@ -344,24 +426,43 @@ export default function GuangdadaPage() {
             <section className="card p-6">
                 <div className="mb-4">
                     <p className="mb-2 text-xs font-medium text-slate-500">可选平台</p>
+                    <p className="mb-2 text-xs text-slate-400">未选平台时按问题内容判断</p>
                     <div className="flex flex-wrap gap-2">
-                        <button
-                            type="button"
-                            onClick={() => setSelectedPlatform(null)}
-                            className={buildChoiceButtonClass(selectedPlatform === null)}
-                        >
-                            自动识别
-                        </button>
                         {PLATFORM_OPTIONS.map((option) => (
                             <button
                                 key={option}
                                 type="button"
-                                onClick={() => setSelectedPlatform(option)}
+                                onClick={() =>
+                                    setSelectedPlatform((current) => (current === option ? null : option))
+                                }
                                 className={buildChoiceButtonClass(selectedPlatform === option)}
                             >
                                 {option}
                             </button>
                         ))}
+                    </div>
+                </div>
+
+                <div className="mb-4">
+                    <p className="mb-2 text-xs font-medium text-slate-500">分析模式</p>
+                    <p className="mb-2 text-xs text-slate-400">
+                        默认用知识库排障；切到 OpenClaw 后，会尝试走本机 Agent 执行层。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setExecutionMode('knowledge')}
+                            className={buildChoiceButtonClass(executionMode === 'knowledge')}
+                        >
+                            知识库分析
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setExecutionMode('openclaw')}
+                            className={buildChoiceButtonClass(executionMode === 'openclaw')}
+                        >
+                            OpenClaw Agent
+                        </button>
                     </div>
                 </div>
 
@@ -412,7 +513,7 @@ export default function GuangdadaPage() {
                     disabled={loading}
                     className="btn-primary disabled:opacity-50"
                 >
-                    {loading ? '分析中...' : '开始分析'}
+                    {loading ? (executionMode === 'openclaw' ? 'Agent 执行中...' : '分析中...') : executionMode === 'openclaw' ? '启动 Agent' : '开始分析'}
                 </button>
             </section>
 
@@ -425,21 +526,77 @@ export default function GuangdadaPage() {
             {result?.success && result.data && (
                 <>
                     <section className="card p-6">
-                        <h2 className="mb-3 font-semibold text-slate-900">问题分析结果</h2>
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-            <p className="text-sm font-semibold text-emerald-800">可直接处理结果</p>
-            {result.data.matchedKnowledge && (
-                <p className="mt-2 text-xs text-emerald-700">
-                    当前命中知识平台：{result.data.matchedKnowledge.platform}
-                    {result.data.matchedKnowledge.platformMatched
-                        ? ''
-                        : '，当前问题平台未直接匹配到，已按问题情况相近的知识给出处理建议'}
-                </p>
-            )}
-            <div className="mt-2 text-sm leading-7 text-slate-800 whitespace-pre-wrap break-words">
-                {result.data.troubleshootingResult}
-            </div>
-        </div>
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h2 className="font-semibold text-slate-900">问题分析结果</h2>
+                                <p className="mt-1 text-xs text-slate-500">
+                                    本次执行模式：{result.data.executionLabel}
+                                </p>
+                            </div>
+                            <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700">
+                                {result.data.executionLabel}
+                            </span>
+                        </div>
+
+                        {result.data.openclaw.status === 'success' && (
+                            <div className="mb-4 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800">
+                                已由 OpenClaw Agent 处理，本次仍保留知识库命中结果供交叉核对。
+                            </div>
+                        )}
+
+                        {result.data.openclaw.status === 'failed' && (
+                            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                                OpenClaw 调用失败，当前已自动回退到知识库分析。
+                                {result.data.openclaw.error ? ` 原因：${result.data.openclaw.error}` : ''}
+                            </div>
+                        )}
+
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                            <p className="text-sm font-semibold text-emerald-800">
+                                {result.data.executionMode === 'openclaw' ? 'OpenClaw Agent 回复' : '可直接处理结果'}
+                            </p>
+                            <div className="mt-3 space-y-3">
+                                {result.data.structuredReply.sections.map((section) => (
+                                    <div
+                                        key={section.key}
+                                        className="rounded-lg border border-white/80 bg-white/80 p-3"
+                                    >
+                                        <p className="text-xs font-semibold tracking-wide text-emerald-700">
+                                            {section.title}
+                                        </p>
+                                        {section.items.length === 1 ? (
+                                            <p className="mt-2 text-sm leading-7 text-slate-800 break-words">
+                                                {section.items[0]}
+                                            </p>
+                                        ) : (
+                                            <ol className="mt-2 space-y-1 text-sm leading-7 text-slate-800">
+                                                {section.items.map((item, index) => (
+                                                    <li key={`${section.key}-${index}`} className="break-words">
+                                                        {index + 1}. {item}
+                                                    </li>
+                                                ))}
+                                            </ol>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                        <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50">
+                            <summary className="cursor-pointer list-none px-4 py-4">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                        <p className="text-sm font-semibold text-slate-900">查看完整分析正文</p>
+                                        <p className="mt-1 text-xs text-slate-500">
+                                            结构化内容适合快速扫读；这里保留完整分析描述，便于补充判断细节。
+                                        </p>
+                                    </div>
+                                    <span className="text-xs text-slate-400">点击展开</span>
+                                </div>
+                            </summary>
+                            <div className="border-t border-slate-200 px-4 py-4 text-sm leading-7 text-slate-800 whitespace-pre-wrap break-words">
+                                {result.data.troubleshootingResult}
+                            </div>
+                        </details>
                         <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50">
                             <summary className="cursor-pointer list-none px-4 py-4">
                                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -456,6 +613,8 @@ export default function GuangdadaPage() {
                             </summary>
                             <div className="border-t border-slate-200 px-4 py-4">
                                 <div className="space-y-2 text-sm text-slate-700">
+                                    <p>执行模式：{result.data.executionLabel}</p>
+                                    <p>分析链路：{buildAnalysisTraceLabel(result.data.analysisTrace)}</p>
                                     <p>平台判断：{result.data.platformHint}</p>
                                     <p>功能场景：{result.data.functionScenario}</p>
                                     <p>问题分类：{result.data.issueCategory}</p>
@@ -479,6 +638,26 @@ export default function GuangdadaPage() {
                                               ? '转需求'
                                               : '无'}
                                     </p>
+                                    <p>
+                                        代码仓库分析：
+                                        {result.data.analysisTrace.codebase.summary}
+                                    </p>
+                                    {result.data.analysisTrace.codebase.roots.length > 0 && (
+                                        <p>
+                                            代码仓库根目录：
+                                            {result.data.analysisTrace.codebase.roots.join('；')}
+                                        </p>
+                                    )}
+                                    <p>LLM：{formatLlmTrace(result.data.analysisTrace.llm)}</p>
+                                    {result.data.openclaw.requested && (
+                                        <p>
+                                            OpenClaw：
+                                            {result.data.openclaw.status}
+                                            {result.data.openclaw.agentId
+                                                ? ` / agent=${result.data.openclaw.agentId}`
+                                                : ''}
+                                        </p>
+                                    )}
                                 </div>
                                 {result.data.matchedKnowledge && (
                                     <div className="mt-4 rounded-xl border border-slate-200 bg-white">
@@ -508,7 +687,7 @@ export default function GuangdadaPage() {
                                                 </li>
                                                 {result.data.matchedKnowledge.failureMessage && (
                                                     <li>
-                                                        <span className="font-medium text-slate-900">失败报错：</span>
+                                                        <span className="font-medium text-slate-900">{knowledgeFieldLabels.message}：</span>
                                                         <div className="mt-1 whitespace-pre-wrap break-words">
                                                             {formatKnowledgeDisplayText(
                                                                 result.data.matchedKnowledge.failureMessage,
@@ -518,7 +697,7 @@ export default function GuangdadaPage() {
                                                 )}
                                                 {result.data.matchedKnowledge.reason && (
                                                     <li>
-                                                        <span className="font-medium text-slate-900">失败原因：</span>
+                                                        <span className="font-medium text-slate-900">{knowledgeFieldLabels.reason}：</span>
                                                         <div className="mt-1 whitespace-pre-wrap break-words">
                                                             {formatKnowledgeDisplayText(
                                                                 result.data.matchedKnowledge.reason,
@@ -528,7 +707,7 @@ export default function GuangdadaPage() {
                                                 )}
                                                 {result.data.matchedKnowledge.solution && (
                                                     <li className="break-words">
-                                                        <span className="font-medium text-slate-900">解决方式：</span>
+                                                        <span className="font-medium text-slate-900">{knowledgeFieldLabels.solution}：</span>
                                                         <div className="mt-1 whitespace-pre-wrap break-words">
                                                             {formatKnowledgeDisplayText(
                                                                 result.data.matchedKnowledge.solution,
@@ -718,6 +897,30 @@ function buildChoiceButtonClass(selected: boolean) {
         : 'rounded-full border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50';
 }
 
+function getKnowledgeFieldLabels(tabType: string) {
+    if (tabType === 'tbgr活动报名') {
+        return {
+            message: '常见问题',
+            reason: '问题原因',
+            solution: '处理方式',
+        };
+    }
+
+    if (tabType === 'tbgr属性报错') {
+        return {
+            message: '报错信息',
+            reason: '问题原因',
+            solution: '处理方式',
+        };
+    }
+
+    return {
+        message: '失败报错',
+        reason: '失败原因',
+        solution: '解决方式',
+    };
+}
+
 function formatKnowledgeDisplayText(text: string) {
     return text
         .replace(/\s*-\s*(失败原因[:：])/g, '\n$1')
@@ -753,7 +956,7 @@ function normalizeClipboardPayload(input: {
 
 async function extractPastedImagePreviews(items: DataTransferItem[]) {
     const previews = await Promise.all(
-        items.map(async (item, index) => {
+        items.map(async (item, index): Promise<PastedImagePreview | null> => {
             const file = item.getAsFile();
             if (!file) {
                 return null;
@@ -763,11 +966,13 @@ async function extractPastedImagePreviews(items: DataTransferItem[]) {
                 id: `${file.name || 'clipboard-image'}-${index}-${file.lastModified || Date.now()}`,
                 src: await readFileAsDataUrl(file),
                 name: file.name || `截图${index + 1}`,
-            } satisfies PastedImagePreview;
+                file,
+                uploadedUrl: null,
+            };
         }),
     );
 
-    return previews.filter((item): item is PastedImagePreview => Boolean(item));
+    return previews.filter((item): item is PastedImagePreview => item !== null);
 }
 
 function extractHtmlImagePreviews(html: string) {
@@ -780,7 +985,7 @@ function extractHtmlImagePreviews(html: string) {
     const images = Array.from(doc.querySelectorAll('img'));
 
     return images
-        .map((image, index) => {
+        .map((image, index): PastedImagePreview | null => {
             const src = image.getAttribute('src')?.trim() || '';
             if (!src) {
                 return null;
@@ -790,9 +995,63 @@ function extractHtmlImagePreviews(html: string) {
                 id: `html-image-${index}-${src.slice(0, 32)}`,
                 src,
                 name: image.getAttribute('alt')?.trim() || `截图${index + 1}`,
-            } satisfies PastedImagePreview;
+                file: null,
+                uploadedUrl: null,
+            };
         })
-        .filter((item): item is PastedImagePreview => Boolean(item));
+        .filter((item): item is PastedImagePreview => item !== null);
+}
+
+async function resolvePastedImageRefs(images: PastedImagePreview[]) {
+    const refs = await Promise.all(images.map((image) => resolvePastedImageRef(image)));
+    return Array.from(new Set(refs.filter((item): item is string => Boolean(item))));
+}
+
+async function resolvePastedImageRef(image: PastedImagePreview) {
+    if (image.uploadedUrl) {
+        return image.uploadedUrl;
+    }
+
+    if (image.file) {
+        return uploadImageFile(image.file);
+    }
+
+    if (image.src.startsWith('/uploads/')) {
+        return image.src;
+    }
+
+    if (/^https?:\/\//i.test(image.src)) {
+        return image.src;
+    }
+
+    if (/^data:image\//i.test(image.src)) {
+        const response = await fetch(image.src);
+        const blob = await response.blob();
+        const extension = blob.type.split('/')[1] || 'png';
+        const file = new File([blob], image.name || `clipboard-image.${extension}`, {
+            type: blob.type || 'image/png',
+        });
+        return uploadImageFile(file);
+    }
+
+    return '';
+}
+
+async function uploadImageFile(file: File) {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const response = await fetch('/api/upload/image', {
+        method: 'POST',
+        body: formData,
+    });
+
+    const data = (await response.json()) as { url?: string; error?: string };
+    if (!response.ok || !data.url) {
+        throw new Error(data.error || '截图上传失败');
+    }
+
+    return data.url;
 }
 
 function readFileAsDataUrl(file: File) {

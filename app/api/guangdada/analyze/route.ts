@@ -1,16 +1,25 @@
 import { NextResponse } from 'next/server';
 import {
     analyzeGuangdadaText,
+    type GuangdadaExecutionMode,
     type GuangdadaPlatform,
     type GuangdadaFunctionScenario,
     type GuangdadaIssueCategory,
 } from '@/lib/guangdada';
 
+function resolveManualOwner() {
+    const name = String(process.env.GUANGDADA_MANUAL_OWNER_NAME || '沐汐').trim();
+    const userId = String(process.env.GUANGDADA_MANUAL_OWNER_USER_ID || '').trim();
+    return { name, userId };
+}
+
 export async function POST(request: Request) {
     try {
         const body = (await request.json()) as {
             text?: string;
+            screenshotRefs?: string[];
             manualOwner?: { name?: string; userId?: string };
+            mode?: GuangdadaExecutionMode;
             taxonomyOverrides?: {
                 platformHint?: GuangdadaPlatform;
                 functionScenario?: GuangdadaFunctionScenario;
@@ -27,7 +36,9 @@ export async function POST(request: Request) {
 
         const data = await analyzeGuangdadaText({
             text: body.text,
-            manualOwner: body.manualOwner ?? { name: '沐汐', userId: 'muxi_staff_id' },
+            screenshotRefs: Array.isArray(body.screenshotRefs) ? body.screenshotRefs : [],
+            manualOwner: body.manualOwner ?? resolveManualOwner(),
+            executionMode: body.mode === 'openclaw' ? 'openclaw' : 'knowledge',
             taxonomyOverrides: body.taxonomyOverrides,
         });
 

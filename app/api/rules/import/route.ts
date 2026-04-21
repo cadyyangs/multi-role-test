@@ -4,9 +4,10 @@
  */
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
-import { buildRuleTableStorageFields } from '@/lib/rule-table-fields';
+import type { ImportedRuleDraft } from '@/lib/rule-import';
+import { planRuleSync } from '@/lib/rule-sync';
 
-type ImportedRuleDraft = {
+type ImportedRuleInput = {
     code: string;
     title: string;
     platform: string;
@@ -15,7 +16,7 @@ type ImportedRuleDraft = {
     scenarios?: string | null;
 };
 
-function normalizeDraft(item: ImportedRuleDraft): ImportedRuleDraft | null {
+function normalizeDraft(item: ImportedRuleInput): ImportedRuleDraft | null {
     const code = item.code?.trim();
     const title = item.title?.trim();
     const platform = item.platform?.trim();
@@ -46,24 +47,47 @@ export async function POST(request: Request) {
         }
 
         const normalizedRows = rows
-            .map((item: unknown) => normalizeDraft(item as ImportedRuleDraft))
+            .map((item: unknown) => normalizeDraft(item as ImportedRuleInput))
             .filter(Boolean) as ImportedRuleDraft[];
 
         if (normalizedRows.length === 0) {
             return NextResponse.json({ error: '没有可导入的有效规则' }, { status: 400 });
         }
 
-        const result = await prisma.rule.createMany({
-            data: normalizedRows.map((item) => ({
-                ...item,
-                ...buildRuleTableStorageFields(item),
-            })),
+        const existingRules = await prisma.rule.findMany({
+            select: {
+                id: true,
+                code: true,
+                title: true,
+                platform: true,
+                ruleType: true,
+                content: true,
+                scenarios: true,
+            },
+        });
+        const syncPlan = planRuleSync(existingRules, normalizedRows);
+
+        await prisma.$transaction(async (tx) => {
+            if (syncPlan.creates.length > 0) {
+                await tx.rule.createMany({
+                    data: syncPlan.creates,
+                });
+            }
+
+            for (const item of syncPlan.updates) {
+                await tx.rule.update({
+                    where: { id: item.id },
+                    data: item.data,
+                });
+            }
         });
 
         return NextResponse.json({
             success: true,
-            importedCount: result.count,
-            skippedCount: rows.length - normalizedRows.length,
+            importedCount: syncPlan.creates.length,
+            updatedCount: syncPlan.updates.length,
+            duplicateCount: syncPlan.duplicateCount,
+            skippedCount: rows.length - normalizedRows.length + syncPlan.skippedCount,
         });
     } catch (e) {
         console.error('rules import POST error', e);

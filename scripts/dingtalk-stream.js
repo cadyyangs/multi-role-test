@@ -83,6 +83,15 @@ function handleIncomingRobotCallback(event, client) {
         return;
     }
 
+    log('消息发送人标识', {
+        conversationId: payload?.conversationId,
+        msgId: payload?.msgId,
+        senderNick: payload?.senderNick || payload?.senderName || '',
+        senderId: payload?.senderId || '',
+        senderStaffId: payload?.senderStaffId || '',
+        staffId: payload?.staffId || '',
+    });
+
     void processDingTalkRobotMessage(payload)
         .then((result) => {
             if (!result.handled) {
@@ -90,6 +99,11 @@ function handleIncomingRobotCallback(event, client) {
                     reason: result.reason,
                     conversationId: payload?.conversationId,
                     msgId: payload?.msgId,
+                    msgtype: payload?.msgtype,
+                    isInAtList: payload?.isInAtList,
+                    atUsersCount: Array.isArray(payload?.atUsers) ? payload.atUsers.length : 0,
+                    cleanedText: result.cleanedText,
+                    handleDecision: result.handleDecision,
                 });
                 return;
             }
@@ -97,16 +111,19 @@ function handleIncomingRobotCallback(event, client) {
             log('消息处理完成', {
                 platformHint: result.analysis?.platformHint,
                 matched: result.analysis?.matched,
+                executionMode: result.analysis?.executionMode || result.executionRequest?.mode,
                 conversationId: payload?.conversationId,
                 msgId: payload?.msgId,
             });
         })
         .catch((error) => {
-            log('消息处理失败', error instanceof Error ? error.message : String(error));
+            const detail = error instanceof Error ? error.message : String(error);
+            log('消息处理失败', detail);
             if (payload?.sessionWebhook) {
+                const short = detail.length > 120 ? `${detail.slice(0, 118)}…` : detail;
                 void replyBySessionWebhook(
                     payload,
-                    '【逛答答分析】\n当前分析服务暂时异常，请稍后重试；如问题紧急，建议先人工跟进排查。',
+                    `抱歉，处理这条消息时失败了。\n简要原因：${short}\n如持续出现，请联系我排查钉钉 Stream / OpenClaw 日志。`,
                 ).catch((replyError) => {
                     log('失败兜底回复发送失败', replyError instanceof Error ? replyError.message : String(replyError));
                 });

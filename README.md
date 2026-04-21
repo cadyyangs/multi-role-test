@@ -47,7 +47,7 @@
 
 **本机鉴权**：任务页可配置各平台 Playwright 用 JWT（浏览器 `localStorage`，启动/重试随请求提交；服务端仅内存使用）。服务端环境变量中的 `PLAYWRIGHT_*` 代理、京东/小红书站点等见 `.env.example`。
 
-**多角色 / OpenClaw**：测试类型含 `multi_role_test` 时，可通过 `MULTI_ROLE_TEST_DIR`、`OPENCLAW_RUN_CMD` 等与 OpenClaw 工作区编排联动（详见 `.env.example` 与 `lib/multi-role-orchestrator.ts`）。
+**多角色 / OpenClaw**：测试类型含 `multi_role_test` 时，可通过 `MULTI_ROLE_TEST_DIR`、`OPENCLAW_RUN_CMD` 等与 OpenClaw 工作区编排联动；逛答答也支持显式切换到 `OpenClaw Agent` 模式（详见 `.env.example`、`lib/multi-role-orchestrator.ts` 与 `lib/openclaw-agent.ts`）。
 
 ### 4. 质量分析（PingCode）
 
@@ -59,7 +59,7 @@
 
 | 页面 | 路径 | 说明 |
 | --- | --- | --- |
-| 逛答答 | `/guangdada` | 钉钉问题解析、知识匹配、回复；登记问题 / 转需求 → PingCode 预览或创建 |
+| 逛答答 | `/guangdada` | 钉钉问题解析、知识匹配、回复；支持切换到 OpenClaw Agent 模式；登记问题 / 转需求 → PingCode 预览或创建 |
 | 智能排查 | `/service-agent` | 历史入口；主能力已收敛到逛答答 |
 | 排查工具 | `/troubleshoot-tools` | Schema 等辅助工具 |
 
@@ -192,9 +192,9 @@ npm run dev:local
 
 - **LLM**：`OPENAI_API_KEY`、`OPENAI_API_BASE`、`OPENAI_MODEL`（契约生成、用例生成、质量分析等）
 - **PingCode**：Token / Client 凭证 / Cookie；缺陷视图、Insight；逛答答提单专用 `PINGCODE_GUANGDADA_*`
-- **钉钉 Stream**：`DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET`、`DINGTALK_AGENT_ID`；可选 `QUALITY_HUB_URL`（转发到 `/api/guangdada/analyze`）
+- **钉钉 Stream**：`DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET`、`DINGTALK_AGENT_ID`；可选 `QUALITY_HUB_URL`、`DINGTALK_OPENCLAW_PREFIXES`（转发到 `/api/guangdada/analyze`）
 - **Playwright**：`PLAYWRIGHT_PROXY`、`PLAYWRIGHT_HEADED`、各平台站点与 `PLAYWRIGHT_AUTH_TOKEN*` 等
-- **多角色测试**：`MULTI_ROLE_TEST_DIR`、`OPENCLAW_RUN_CMD` 等
+- **OpenClaw / 逛答答深度分析**：`GUANGDADA_OPENCLAW_CMD`、`GUANGDADA_OPENCLAW_AGENT_ID`、`OPENCLAW_RUN_CMD`、`GUANGDADA_CODEBASE_ROOTS` 等
 - **前端跳转**：`NEXT_PUBLIC_PINGCODE_WEB_BASE`、`NEXT_PUBLIC_PINGCODE_DEFECT_BOARD_URL`
 
 ## 钉钉 Stream 与逛答答
@@ -202,6 +202,8 @@ npm run dev:local
 1. 启动应用：`npm run dev:local`
 2. 另开终端：`npm run dingtalk:stream`
 3. 群内 `@机器人` → 消息转发至 `/api/guangdada/analyze` → 命中知识或分析逻辑时可回发到当前群（`sessionWebhook`）
+4. 若要显式走 OpenClaw Agent，可发送 `@机器人 #openclaw 你的问题` 或 `@机器人 #agent 你的问题`
+5. 若希望问题分析继续检索业务代码仓库，请在部署环境配置 `GUANGDADA_CODEBASE_ROOTS`，指向实际业务仓库根目录
 
 ## 服务器部署
 
