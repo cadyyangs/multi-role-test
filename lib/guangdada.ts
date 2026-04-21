@@ -1,5 +1,8 @@
-import { access } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { access, readdir } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { prisma } from '@/lib/db';
@@ -9,16 +12,81 @@ import {
     buildGuangdadaPingCodeDraftTemplate,
     buildGuangdadaSkillPrompt,
 } from '@/lib/guangdada-skill-prompt';
+import { invokeOpenClawAgent } from '@/lib/openclaw-agent';
 import { extractRuleTableFields } from '@/lib/rule-table-fields';
+import { getRuleTypeTabAliases, normalizeRuleTypeTab } from '@/lib/rule-type-tabs';
 
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const PROJECT_ENV_OVERRIDES = loadProjectEnvOverrides();
+const OPENAI_API_KEY = resolveProjectEnvValue('OPENAI_API_KEY');
 const OPENAI_API_BASE =
-    process.env.OPENAI_API_BASE || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'qwen-plus';
-const MIN_KNOWLEDGE_CONFIDENCE = 0.85;
-const MUSTANG_VIEW_COMMON_PATH = '/Users/yanghuangmei/mustang_view/common';
+    resolveProjectEnvValue('OPENAI_API_BASE') || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+const OPENAI_MODEL = resolveProjectEnvValue('OPENAI_MODEL') || 'qwen-turbo';
+const MIN_KNOWLEDGE_CONFIDENCE = 0.72;
+const DEFAULT_GUANGDADA_CODEBASE_ROOTS = [
+    path.join(os.homedir(), 'mustang_view'),
+    path.join(os.homedir(), 'mustang_view', 'common'),
+];
+const DEFAULT_GUANGDADA_CODEBASE_REPO_URLS = [
+    'git@git.intra.gaoding.com:hlg/mustang_view.git',
+    'https://git.intra.gaoding.com/hlg/mustang_view.git',
+];
+const DEFAULT_GUANGDADA_CODEBASE_DISCOVERY_PARENTS = [
+    os.homedir(),
+    path.join(os.homedir(), '.openclaw', 'workspace'),
+    '/srv',
+    '/opt',
+    '/data',
+    '/workspace',
+];
 const RG_BINARY_PATH = process.env.RG_BINARY_PATH || '/Applications/Codex.app/Contents/Resources/rg';
 const execFileAsync = promisify(execFile);
+
+function resolveProjectEnvValue(key: string) {
+    return process.env[key]?.trim() || PROJECT_ENV_OVERRIDES[key] || '';
+}
+
+function loadProjectEnvOverrides() {
+    const merged: Record<string, string> = {};
+    const candidatePaths = [
+        path.resolve(process.cwd(), '.env'),
+        path.resolve(process.cwd(), '.env.local'),
+        path.resolve(__dirname, '..', '.env'),
+        path.resolve(__dirname, '..', '.env.local'),
+    ];
+
+    for (const envPath of candidatePaths) {
+        if (!existsSync(envPath)) {
+            continue;
+        }
+
+        const content = readFileSync(envPath, 'utf8');
+        content.split(/\r?\n/).forEach((line) => {
+            const matched = line.match(/^([^#=\s]+)\s*=\s*(.*)$/);
+            if (!matched) {
+                return;
+            }
+
+            const key = matched[1].trim();
+            const value = stripEnvWrappingQuotes(matched[2].trim());
+            if (!key || !value || process.env[key]) {
+                return;
+            }
+            merged[key] = value;
+        });
+    }
+
+    return merged;
+}
+
+function stripEnvWrappingQuotes(value: string) {
+    if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+    ) {
+        return value.slice(1, -1);
+    }
+    return value;
+}
 
 export type GuangdadaFunctionScenario =
     | '复制商品'
@@ -42,6 +110,7 @@ export type GuangdadaIssueCategory =
     | '未知或混合问题';
 
 export type GuangdadaPlatform =
+    | 'tbgr'
     | '淘宝'
     | '天猫'
     | '抖音'
@@ -57,6 +126,7 @@ export type GuangdadaPlatform =
     ;
 
 export type GuangdadaResolvedPlatform = GuangdadaPlatform | '未明确平台';
+export type GuangdadaExecutionMode = 'knowledge' | 'openclaw';
 
 export type GuangdadaReport = {
     rawText: string;
@@ -67,6 +137,10 @@ export type GuangdadaReport = {
     orderNo: string;
     businessIdBundle: string;
     issueDescription: string;
+    /** 转需求类模板中的「需求详情」正文（与问题描述字段区分） */
+    requirementDetail: string;
+    /** *平台/应用：xxx（用于 Ship 欢乐逛产品模块选项映射） */
+    platformApplication: string;
     screenshotRefs: string[];
     summary: string;
     missingFields: string[];
@@ -77,6 +151,7 @@ export type GuangdadaMatch = {
     code: string;
     title: string;
     platform: string;
+    tabType: string;
     module: string;
     functionName: string;
     failureMessage: string;
@@ -97,6 +172,8 @@ export type GuangdadaMatch = {
 
 export type GuangdadaAnalysisResult = {
     report: GuangdadaReport;
+    executionMode: GuangdadaExecutionMode;
+    executionLabel: string;
     platformHint: string;
     functionScenario: GuangdadaFunctionScenario;
     issueCategory: GuangdadaIssueCategory;
@@ -120,12 +197,21 @@ export type GuangdadaAnalysisResult = {
         sourceLabel: string;
         platform: string;
         platformMatched: boolean;
+        tabType: string;
         module: string;
         functionName: string;
         failureMessage: string;
         reason: string;
         solution: string;
     } | null;
+    structuredReply: {
+        text: string;
+        sections: Array<{
+            key: 'summary' | 'reason' | 'solution' | 'actions' | 'missing' | 'human';
+            title: string;
+            items: string[];
+        }>;
+    };
     knowledgeDraft: {
         code: string;
         title: string;
@@ -154,20 +240,121 @@ export type GuangdadaAnalysisResult = {
         description: string;
         suggestedAction: string;
     } | null;
+    analysisTrace: {
+        knowledge: {
+            matched: boolean;
+            support: string[];
+            topMatchTitle: string;
+        };
+        codebase: {
+            attempted: boolean;
+            roots: string[];
+            hit: boolean;
+            snippetCount: number;
+            summary: string;
+        };
+        llm: {
+            attempted: boolean;
+            used: boolean;
+            model: string;
+            reason: string;
+        };
+    };
+    openclaw: {
+        requested: boolean;
+        status: 'skipped' | 'success' | 'failed';
+        agentId: string;
+        commandPreview: string;
+        durationMs: number;
+        error: string | null;
+    };
+};
+
+type GuangdadaKnowledgeAnalysisResult = Omit<
+    GuangdadaAnalysisResult,
+    'executionMode' | 'executionLabel' | 'openclaw'
+>;
+
+type GuangdadaCodebaseSnippet = {
+    root: string;
+    file: string;
+    lines: string[];
+};
+
+type GuangdadaCodebaseContextResult = {
+    text: string;
+    roots: string[];
+    snippets: GuangdadaCodebaseSnippet[];
+};
+
+type GuangdadaTroubleshootingBuildResult = {
+    text: string;
+    codebase: GuangdadaAnalysisResult['analysisTrace']['codebase'];
+    llm: GuangdadaAnalysisResult['analysisTrace']['llm'];
 };
 
 const FIELD_LABELS = {
-    sellerId: ['卖家ID', '商家ID', '店铺', '店铺信息', 'ID'],
+    sellerId: ['卖家ID', '商家ID', '店铺', '店铺ID', '店铺信息', 'ID'],
     itemId: ['宝贝ID', '商品ID', '宝贝id', '商品id'],
     activityId: ['活动ID'],
     orderNo: ['订单号'],
     issueDescription: ['问题情况', '问题描述', '现象描述'],
+    requirementDetail: ['需求详情'],
+    platformApplication: ['平台/应用', '平台应用'],
     screenshot: ['问题截图', '截图', '图片'],
 };
+
+const SUPPLEMENTARY_CONTEXT_LABELS = [
+    '初排信息',
+    '初排',
+    '排查信息',
+    '排查结果',
+    '补充信息',
+    '补充说明',
+    '备注',
+    '相关链接',
+    '失败原因',
+    '报错详情',
+    '实际结果',
+    '期望结果',
+];
 
 export async function analyzeGuangdadaText(input: {
     text: string;
     manualOwner?: { name?: string; userId?: string };
+    screenshotRefs?: string[];
+    executionMode?: GuangdadaExecutionMode;
+    taxonomyOverrides?: {
+        platformHint?: GuangdadaPlatform;
+        functionScenario?: GuangdadaFunctionScenario;
+        issueCategory?: GuangdadaIssueCategory;
+    };
+}) {
+    const knowledgeResult = await buildKnowledgeAnalysis(input);
+
+    if (input.executionMode !== 'openclaw') {
+        return {
+            ...knowledgeResult,
+            executionMode: 'knowledge',
+            executionLabel: '知识库分析',
+            openclaw: {
+                requested: false,
+                status: 'skipped',
+                agentId: '',
+                commandPreview: '',
+                durationMs: 0,
+                error: null,
+            },
+        } satisfies GuangdadaAnalysisResult;
+    }
+
+    return applyOpenClawMode(knowledgeResult);
+}
+
+async function buildKnowledgeAnalysis(input: {
+    text: string;
+    manualOwner?: { name?: string; userId?: string };
+    screenshotRefs?: string[];
     taxonomyOverrides?: {
         platformHint?: GuangdadaPlatform;
         functionScenario?: GuangdadaFunctionScenario;
@@ -175,10 +362,18 @@ export async function analyzeGuangdadaText(input: {
     };
 }) {
     const detectedReport = parseIssueReport(input.text);
-    const report =
+    const report = {
+        ...(
         input.taxonomyOverrides?.platformHint != null
             ? { ...detectedReport, platformHint: input.taxonomyOverrides.platformHint }
-            : detectedReport;
+            : detectedReport),
+        screenshotRefs: Array.from(
+            new Set([
+                ...detectedReport.screenshotRefs,
+                ...(input.screenshotRefs ?? []).map((item) => item.trim()).filter(Boolean),
+            ]),
+        ),
+    };
     const platformHints =
         input.taxonomyOverrides?.platformHint != null
             ? [input.taxonomyOverrides.platformHint]
@@ -220,6 +415,7 @@ export async function analyzeGuangdadaText(input: {
                   sourceLabel: topMatch.sourceLabel,
                   platform: topMatch.platform,
                   platformMatched: topMatch.platformMatched,
+                  tabType: topMatch.tabType,
                   module: topMatch.module,
                   functionName: topMatch.functionName,
                   failureMessage: topMatch.failureMessage,
@@ -227,7 +423,7 @@ export async function analyzeGuangdadaText(input: {
                   solution: resolveKnowledgeSolution(topMatch),
               }
             : null;
-    const troubleshootingResult = await buildTroubleshootingResult({
+    const troubleshooting = await buildTroubleshootingResult({
         report,
         functionScenario,
         issueCategory,
@@ -238,6 +434,7 @@ export async function analyzeGuangdadaText(input: {
         followUpChecklist,
         matchedKnowledge,
     });
+    const troubleshootingResult = troubleshooting.text;
     const answer = matched
         ? `已结合知识库完成分析，建议优先按排查建议处理。`
         : '当前未命中高置信度知识库内容，建议转人工排查。';
@@ -256,6 +453,27 @@ export async function analyzeGuangdadaText(input: {
         matched,
         missingRequiredInputs,
         followUpChecklist,
+        matchedKnowledge,
+    });
+    const structuredReply = buildStructuredReply({
+        report,
+        matched,
+        needsHuman,
+        requiredInputStatus,
+        missingRequiredInputs,
+        followUpChecklist,
+        troubleshootingResult,
+        matchedKnowledge,
+        analysisTrace: {
+            knowledge: {
+                matched,
+                support: knowledgeSupport,
+                topMatchTitle: matchedKnowledge?.title || '',
+            },
+            codebase: troubleshooting.codebase,
+            llm: troubleshooting.llm,
+        },
+        mentions,
     });
 
     const pingcodeDrafts = {
@@ -294,6 +512,7 @@ export async function analyzeGuangdadaText(input: {
         matchedScenarios,
         mentions,
         merchantServiceScript,
+        structuredReply,
         verificationNote: buildVerificationNote({
             matched,
             needsHuman,
@@ -301,6 +520,15 @@ export async function analyzeGuangdadaText(input: {
             matchedScenarios,
         }),
         matchedKnowledge,
+        analysisTrace: {
+            knowledge: {
+                matched,
+                support: knowledgeSupport,
+                topMatchTitle: matchedKnowledge?.title || '',
+            },
+            codebase: troubleshooting.codebase,
+            llm: troubleshooting.llm,
+        },
         knowledgeDraft: buildKnowledgeDraft({
             report,
             matched,
@@ -313,7 +541,99 @@ export async function analyzeGuangdadaText(input: {
             registerMode === 'none'
                 ? null
                 : pingcodeDrafts[registerMode],
-    } satisfies GuangdadaAnalysisResult;
+    } satisfies GuangdadaKnowledgeAnalysisResult;
+}
+
+async function applyOpenClawMode(base: GuangdadaKnowledgeAnalysisResult) {
+    try {
+        const openclawResult = await invokeOpenClawAgent({
+            message: buildGuangdadaOpenClawPrompt(base),
+        });
+        const openclawText = openclawResult.text.trim();
+        const sections = buildOpenClawSections(openclawText, base);
+        const summary = `已切换为 OpenClaw Agent 模式（agent: ${openclawResult.agentId}）`;
+        const pingcodeDrafts = {
+            issue: buildPingCodeDraft({
+                report: base.report,
+                registerMode: 'issue',
+                summary,
+                answer: openclawText,
+                followUpChecklist: base.followUpChecklist,
+            }),
+            requirement: buildPingCodeDraft({
+                report: base.report,
+                registerMode: 'requirement',
+                summary,
+                answer: openclawText,
+                followUpChecklist: base.followUpChecklist,
+            }),
+        };
+
+        return {
+            ...base,
+            executionMode: 'openclaw',
+            executionLabel: 'OpenClaw Agent',
+            summary,
+            answer: openclawText,
+            troubleshootingResult: openclawText,
+            structuredReply: {
+                sections,
+                text: renderStructuredReplyText(sections),
+            },
+            verificationNote: `本次回复由 OpenClaw Agent 生成，可结合下方知识库命中结果交叉校验。`,
+            knowledgeDraft: buildKnowledgeDraft({
+                report: base.report,
+                matched: base.matched,
+                summary,
+                answer: openclawText,
+                followUpChecklist: base.followUpChecklist,
+            }),
+            pingcodeDrafts,
+            pingcodeDraft:
+                base.registerMode === 'none'
+                    ? null
+                    : pingcodeDrafts[base.registerMode],
+            openclaw: {
+                requested: true,
+                status: 'success',
+                agentId: openclawResult.agentId,
+                commandPreview: openclawResult.commandPreview,
+                durationMs: openclawResult.durationMs,
+                error: null,
+            },
+        } satisfies GuangdadaAnalysisResult;
+    } catch (error) {
+        const failureMessage = summarizeOpenClawFailure(error);
+        const sections: GuangdadaAnalysisResult['structuredReply']['sections'] = [];
+        pushReplySection(sections, 'summary', 'OpenClaw 状态', [
+            `OpenClaw 当前不可用，已回退到逛答答知识库分析。原因：${failureMessage}`,
+        ]);
+        base.structuredReply.sections.forEach((section) => {
+            sections.push(section);
+        });
+
+        return {
+            ...base,
+            executionMode: 'knowledge',
+            executionLabel: '知识库分析（OpenClaw 回退）',
+            summary: `${base.summary}（OpenClaw 调用失败，已回退）`,
+            structuredReply: {
+                sections,
+                text: renderStructuredReplyText(sections),
+            },
+            verificationNote: `${base.verificationNote}\nOpenClaw 失败原因：${failureMessage}`.trim(),
+            openclaw: {
+                requested: true,
+                status: 'failed',
+                agentId: String(process.env.GUANGDADA_OPENCLAW_AGENT_ID || '').trim() || 'main',
+                commandPreview:
+                    String(process.env.GUANGDADA_OPENCLAW_CMD || '').trim() ||
+                    'npx openclaw agent --local',
+                durationMs: 0,
+                error: failureMessage,
+            },
+        } satisfies GuangdadaAnalysisResult;
+    }
 }
 
 async function buildTroubleshootingResult(input: {
@@ -326,18 +646,26 @@ async function buildTroubleshootingResult(input: {
     matchedScenarios: GuangdadaMatch[];
     followUpChecklist: string[];
     matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
-}) {
-    const codebaseContext = input.matched
-        ? ''
-        : await buildCodebaseContext(input.report, input.functionScenario, input.issueCategory);
-    const codebaseConclusion =
-        input.matched || !codebaseContext
-            ? null
-            : buildCodebaseDrivenConclusion({
-                  report: input.report,
-                  functionScenario: input.functionScenario,
-                  codebaseContext,
-              });
+}): Promise<GuangdadaTroubleshootingBuildResult> {
+    const codebaseContext = await buildCodebaseContext(
+        input.report,
+        input.functionScenario,
+        input.issueCategory,
+    );
+    const codebaseTrace = {
+        attempted: codebaseContext.roots.length > 0,
+        roots: codebaseContext.roots,
+        hit: codebaseContext.snippets.length > 0,
+        snippetCount: codebaseContext.snippets.length,
+        summary: buildCodebaseTraceSummary(codebaseContext),
+    } satisfies GuangdadaAnalysisResult['analysisTrace']['codebase'];
+    const codebaseConclusion = codebaseContext.text
+        ? buildCodebaseDrivenConclusion({
+              report: input.report,
+              functionScenario: input.functionScenario,
+              codebaseContext: codebaseContext.text,
+          })
+        : null;
     const topMatch = input.matchedScenarios[0] ?? null;
     const knowledge = input.matchedScenarios
         .slice(0, 3)
@@ -361,26 +689,43 @@ async function buildTroubleshootingResult(input: {
               requiredInputStatus: input.requiredInputStatus,
               missingRequiredInputs: input.missingRequiredInputs,
               followUpChecklist: input.followUpChecklist,
+              codebaseConclusion,
           })
         : buildUnmatchedTroubleshootingFallback({
               report: input.report,
               requiredInputStatus: input.requiredInputStatus,
               missingRequiredInputs: input.missingRequiredInputs,
-              codebaseContext,
+              codebaseContext: codebaseContext.text,
               functionScenario: input.functionScenario,
+              codebaseConclusion,
           });
 
-    if (codebaseConclusion) {
-        return normalizeTroubleshootingResult(codebaseConclusion.join('\n'));
-    }
-
-    if (!OPENAI_API_KEY || (input.matchedScenarios.length === 0 && !codebaseContext)) {
-        return normalizeTroubleshootingResult(fallbackLines.join('\n'));
+    if (!OPENAI_API_KEY || (input.matchedScenarios.length === 0 && !codebaseContext.text)) {
+        console.warn('[guangdada] skip llm troubleshooting analysis', {
+            hasOpenAiKey: Boolean(OPENAI_API_KEY),
+            matchedScenarios: input.matchedScenarios.length,
+            hasCodebaseContext: Boolean(codebaseContext.text),
+            functionScenario: input.functionScenario,
+            issueCategory: input.issueCategory,
+        });
+        return {
+            text: normalizeTroubleshootingResult(fallbackLines.join('\n')),
+            codebase: codebaseTrace,
+            llm: {
+                attempted: false,
+                used: false,
+                model: OPENAI_MODEL,
+                reason: !OPENAI_API_KEY
+                    ? '未配置 OPENAI_API_KEY，已回退到规则与代码线索拼接结论'
+                    : '知识库与代码仓库都未提供可继续交给 LLM 归纳的上下文',
+            },
+        };
     }
 
     const { system, user } = buildGuangdadaSkillPrompt({
         rawText: input.report.rawText,
         issueDescription: input.report.issueDescription || '未提取到问题情况',
+        screenshotRefs: input.report.screenshotRefs,
         platformHint: input.report.platformHint,
         functionScenario: input.functionScenario,
         issueCategory: input.issueCategory,
@@ -390,7 +735,7 @@ async function buildTroubleshootingResult(input: {
         knowledgeTitle: input.matchedKnowledge?.title || '',
         knowledgeReason: input.matchedKnowledge?.reason || '',
         knowledgeSolution: input.matchedKnowledge?.solution || '',
-        codebaseContext,
+        codebaseContext: codebaseContext.text,
     });
 
     try {
@@ -416,14 +761,63 @@ async function buildTroubleshootingResult(input: {
         };
 
         if (!response.ok || data.error) {
-            return normalizeTroubleshootingResult(fallbackLines.join('\n'));
+            console.warn('[guangdada] llm troubleshooting analysis failed', {
+                status: response.status,
+                error: data.error?.message || null,
+                functionScenario: input.functionScenario,
+                issueCategory: input.issueCategory,
+            });
+            return {
+                text: normalizeTroubleshootingResult(fallbackLines.join('\n')),
+                codebase: codebaseTrace,
+                llm: {
+                    attempted: true,
+                    used: false,
+                    model: OPENAI_MODEL,
+                    reason: data.error?.message || `LLM 请求失败（${response.status}）`,
+                },
+            };
         }
 
-        return normalizeTroubleshootingResult(
-            data.choices?.[0]?.message?.content?.trim() || fallbackLines.join('\n'),
-        );
+        const content = data.choices?.[0]?.message?.content?.trim();
+        if (!content) {
+            return {
+                text: normalizeTroubleshootingResult(fallbackLines.join('\n')),
+                codebase: codebaseTrace,
+                llm: {
+                    attempted: true,
+                    used: false,
+                    model: OPENAI_MODEL,
+                    reason: 'LLM 未返回有效内容',
+                },
+            };
+        }
+
+        return {
+            text: normalizeTroubleshootingResult(content),
+            codebase: codebaseTrace,
+            llm: {
+                attempted: true,
+                used: true,
+                model: OPENAI_MODEL,
+                reason: '',
+            },
+        };
     } catch {
-        return normalizeTroubleshootingResult(fallbackLines.join('\n'));
+        console.warn('[guangdada] llm troubleshooting analysis threw', {
+            functionScenario: input.functionScenario,
+            issueCategory: input.issueCategory,
+        });
+        return {
+            text: normalizeTroubleshootingResult(fallbackLines.join('\n')),
+            codebase: codebaseTrace,
+            llm: {
+                attempted: true,
+                used: false,
+                model: OPENAI_MODEL,
+                reason: 'LLM 请求异常，已回退到规则与代码线索拼接结论',
+            },
+        };
     }
 }
 
@@ -450,29 +844,834 @@ function normalizeTroubleshootingResult(text: string) {
     return normalizedLines.join('\n').trim();
 }
 
+function buildStructuredReply(input: {
+    report: GuangdadaReport;
+    matched: boolean;
+    needsHuman: boolean;
+    requiredInputStatus: 'complete' | 'incomplete';
+    missingRequiredInputs: string[];
+    followUpChecklist: string[];
+    troubleshootingResult: string;
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
+    analysisTrace: GuangdadaAnalysisResult['analysisTrace'];
+    mentions: Array<{ name: string; userId: string }>;
+}) {
+    const sections: GuangdadaAnalysisResult['structuredReply']['sections'] = [];
+    const directKnowledgeAnswer = buildDirectKnowledgeAnswer(input.matchedKnowledge);
+    const primaryDiagnosis = extractPrimaryTroubleshootingJudgment(input.troubleshootingResult);
+    const humanHandoffReply = buildConciseHumanHandoffReply({
+        matched: input.matched,
+        needsHuman: input.needsHuman,
+        mentions: input.mentions,
+    });
+    const supplementalAnalysisItems = buildSupplementalAnalysisItems({
+        troubleshootingResult: input.troubleshootingResult,
+        analysisTrace: input.analysisTrace,
+    });
+    if (!input.matched && input.needsHuman) {
+        const codeAnalysisResult = buildCodeAnalysisResult({
+            report: input.report,
+            troubleshootingResult: input.troubleshootingResult,
+            matchedKnowledge: input.matchedKnowledge,
+            analysisTrace: input.analysisTrace,
+        });
+        const logAnalysisResult = buildLogAnalysisResult();
+        pushReplySection(sections, 'summary', '当前判断', ['未命中知识库']);
+        if (codeAnalysisResult) {
+            pushReplySection(sections, 'reason', '代码分析', [`代码分析解决方案为：${codeAnalysisResult}`]);
+        } else {
+            pushReplySection(sections, 'reason', '代码分析', ['无代码分析结果']);
+            pushReplySection(
+                sections,
+                'actions',
+                '日志查询',
+                [logAnalysisResult ? `查询日志为：${logAnalysisResult}` : '暂无相关日志'],
+            );
+        }
+        if (humanHandoffReply) {
+            pushReplySection(sections, 'human', '人工排查', [humanHandoffReply]);
+        }
+
+        const textLines = ['1、未命中知识库'];
+        if (codeAnalysisResult) {
+            textLines.push(`2、代码分析解决方案为：${codeAnalysisResult}`);
+        } else {
+            textLines.push('2、无代码分析结果');
+            textLines.push(logAnalysisResult ? `3、查询日志为：${logAnalysisResult}` : '3、暂无相关日志');
+        }
+        if (humanHandoffReply) {
+            textLines.push(humanHandoffReply);
+        }
+
+        return {
+            sections,
+            text: textLines.join('\n'),
+        };
+    }
+    const canPromoteAnalysisToSummary =
+        !directKnowledgeAnswer &&
+        Boolean(primaryDiagnosis) &&
+        !input.matched &&
+        (input.analysisTrace.codebase.hit || input.analysisTrace.llm.used);
+    const conciseHumanHandoff = canPromoteAnalysisToSummary
+        ? primaryDiagnosis
+        : humanHandoffReply;
+    const reasonItems = canPromoteAnalysisToSummary
+        ? dedupeReplyItems(
+              supplementalAnalysisItems.filter((item) => normalizeReplyItem(item) !== normalizeReplyItem(primaryDiagnosis)),
+          )
+        : supplementalAnalysisItems;
+
+    if (directKnowledgeAnswer) {
+        pushReplySection(sections, 'summary', '直接处理', [directKnowledgeAnswer]);
+        if (supplementalAnalysisItems.length > 0) {
+            pushReplySection(sections, 'reason', '进一步判断', supplementalAnalysisItems);
+        }
+        pushReplySection(
+            sections,
+            'actions',
+            '建议优先确认',
+            buildPriorityCheckItems({
+                report: input.report,
+                matchedKnowledge: input.matchedKnowledge,
+                followUpChecklist: input.followUpChecklist,
+            }),
+        );
+
+        return {
+            sections,
+            text: renderStructuredReplyText(sections),
+        };
+    }
+
+    if (conciseHumanHandoff && reasonItems.length === 0) {
+        pushReplySection(sections, 'summary', '当前判断', [conciseHumanHandoff]);
+        return {
+            sections,
+            text: renderStructuredReplyText(sections),
+        };
+    }
+
+    if (conciseHumanHandoff) {
+        pushReplySection(sections, 'summary', '当前判断', [conciseHumanHandoff]);
+        pushReplySection(sections, 'reason', '进一步判断', reasonItems);
+        return {
+            sections,
+            text: renderStructuredReplyText(sections),
+        };
+    }
+
+    pushReplySection(sections, 'summary', '当前判断', ['暂未命中可执行的知识库答案。']);
+    pushReplySection(
+        sections,
+        'reason',
+        '初步判断',
+        supplementalAnalysisItems.length > 0
+            ? supplementalAnalysisItems
+            : [
+                  buildNoExecutableKnowledgeJudgment({
+                      report: input.report,
+                      matchedKnowledge: input.matchedKnowledge,
+                      troubleshootingResult: input.troubleshootingResult,
+                  }),
+              ],
+    );
+    pushReplySection(
+        sections,
+        'actions',
+        '如仍未解决',
+        [
+            buildFurtherInfoSuggestion({
+                report: input.report,
+                missingRequiredInputs: input.missingRequiredInputs,
+            }),
+        ],
+    );
+
+    return {
+        sections,
+        text: renderStructuredReplyText(sections),
+    };
+}
+
+function buildConciseHumanHandoffReply(input: {
+    matched: boolean;
+    needsHuman: boolean;
+    mentions: Array<{ name: string; userId: string }>;
+}) {
+    if (input.matched || !input.needsHuman) {
+        return '';
+    }
+
+    return '若无法解决问题，请转以下同学排查';
+}
+
+function buildCodeAnalysisResult(input: {
+    report: GuangdadaReport;
+    troubleshootingResult: string;
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
+    analysisTrace: GuangdadaAnalysisResult['analysisTrace'];
+}) {
+    const hasCodeAnalysis = input.analysisTrace.codebase.hit || input.analysisTrace.llm.used;
+    if (!hasCodeAnalysis) {
+        return '';
+    }
+
+    const primaryDiagnosis = extractPrimaryTroubleshootingJudgment(input.troubleshootingResult);
+    if (primaryDiagnosis) {
+        const normalized = normalizeCodeAnalysisConclusion(primaryDiagnosis, input.report);
+        if (normalized) {
+            return normalized;
+        }
+    }
+
+    const fallback = buildNoExecutableKnowledgeJudgment({
+        report: input.report,
+        matchedKnowledge: input.matchedKnowledge,
+        troubleshootingResult: input.troubleshootingResult,
+    });
+    if (!fallback || /^从当前错误描述看/.test(fallback)) {
+        return '';
+    }
+
+    return normalizeCodeAnalysisConclusion(fallback, input.report);
+}
+
+function buildLogAnalysisResult() {
+    return '';
+}
+
+function normalizeCodeAnalysisConclusion(text: string, report?: GuangdadaReport) {
+    const normalized = ensureSentence(
+        String(text || '')
+            .replace(/^[“"'`]+/, '')
+            .replace(/[”"'`]+$/, '')
+            .replace(/^从现有代码(看|分析)，?/, '')
+            .replace(/^代码侧，?/, '')
+            .replace(/^从当前描述看，?/, '')
+            .replace(/^这类[“"'][^”"']+[”"']的情况，?/, '')
+            .replace(/^问题现象是/, '')
+            .trim(),
+    );
+
+    if (!normalized) {
+        return '';
+    }
+
+    const blockedPatterns = [
+        /^当前问题现象还没有被完整描述[。.]?$/,
+        /^问题现象还没有被完整描述[。.]?$/,
+        /^当前描述还不足以支持继续判断[。.]?$/,
+        /^暂时还不能直接定位根因[。.]?$/,
+    ];
+    if (blockedPatterns.some((pattern) => pattern.test(normalized))) {
+        return '';
+    }
+
+    if (report && looksLikeRestatedIssueDescription(report, normalized)) {
+        return '';
+    }
+
+    return normalized;
+}
+
+function looksLikeRestatedIssueDescription(report: GuangdadaReport, conclusion: string) {
+    const normalizedConclusion = normalizeIssueTextForComparison(conclusion);
+    if (!normalizedConclusion || normalizedConclusion.length < 10) {
+        return false;
+    }
+
+    const normalizedIssueDescription = normalizeIssueTextForComparison(report.issueDescription);
+    if (
+        normalizedIssueDescription &&
+        (normalizedIssueDescription.includes(normalizedConclusion) ||
+            normalizedConclusion.includes(normalizedIssueDescription))
+    ) {
+        return true;
+    }
+
+    return false;
+}
+
+function normalizeIssueTextForComparison(text: string) {
+    return String(text || '')
+        .replace(/^[“"'`]+/, '')
+        .replace(/[”"'`]+$/, '')
+        .replace(/^问题描述[:：]?\s*/, '')
+        .replace(/^代码分析解决方案为[:：]?\s*/, '')
+        .replace(/[，。；：、,.!?？！"'`“”()\[\]\s]/g, '')
+        .trim();
+}
+
+function buildSupplementalAnalysisItems(input: {
+    troubleshootingResult: string;
+    analysisTrace: GuangdadaAnalysisResult['analysisTrace'];
+}) {
+    const items: string[] = [];
+    const sourceSummary = buildAnalysisSourceSummary(input.analysisTrace);
+    if (sourceSummary) {
+        items.push(sourceSummary);
+    }
+
+    const primaryDiagnosis = extractPrimaryTroubleshootingJudgment(input.troubleshootingResult);
+    if (primaryDiagnosis) {
+        items.push(primaryDiagnosis);
+    }
+
+    return dedupeReplyItems(items).slice(0, 2);
+}
+
+function buildAnalysisSourceSummary(trace: GuangdadaAnalysisResult['analysisTrace']) {
+    const extraSources: string[] = [];
+    if (trace.codebase.hit) {
+        extraSources.push('代码仓库');
+    }
+    if (trace.llm.used) {
+        extraSources.push('LLM');
+    }
+
+    if (extraSources.length === 0) {
+        return '';
+    }
+
+    if (extraSources.length === 1) {
+        return `本次已继续结合${extraSources[0]}做交叉分析。`;
+    }
+
+    return `本次已继续结合${extraSources.slice(0, -1).join('、')}和${extraSources[extraSources.length - 1]}做交叉分析。`;
+}
+
+function buildGuangdadaOpenClawPrompt(base: GuangdadaKnowledgeAnalysisResult) {
+    const lines = [
+        '你现在作为逛答答机器人的 OpenClaw Agent 执行层工作。',
+        '请直接输出可发送给商家或客服同学的中文回复。',
+        '如果信息不足，先列出最少必要补充项；如果可以直接处理，就优先给出明确结论和下一步。',
+        '',
+        '【用户原始消息】',
+        base.report.rawText || '未提供',
+        '',
+        '【当前逛答答分类】',
+        `平台：${base.platformHint}`,
+        `功能场景：${base.functionScenario}`,
+        `问题分类：${base.issueCategory}`,
+        `必要输入检查：${base.requiredInputStatus}`,
+    ];
+
+    if (base.missingRequiredInputs.length > 0) {
+        lines.push(`缺失字段：${base.missingRequiredInputs.join('、')}`);
+    }
+
+    if (base.matchedKnowledge) {
+        lines.push(
+            '',
+            '【已命中知识库，可作为参考】',
+            `标题：${base.matchedKnowledge.title}`,
+            `原因：${base.matchedKnowledge.reason || '未提炼到原因'}`,
+            `解决方式：${base.matchedKnowledge.solution || '未提炼到解决方式'}`,
+        );
+    }
+
+    if (base.followUpChecklist.length > 0) {
+        lines.push('', '【建议优先核对】', ...base.followUpChecklist.slice(0, 5).map((item) => `- ${item}`));
+    }
+
+    lines.push('', '请只输出最终回复正文，不要解释你的思考过程。');
+    return lines.join('\n');
+}
+
+function buildOpenClawSections(
+    text: string,
+    base: GuangdadaKnowledgeAnalysisResult,
+) {
+    const sections: GuangdadaAnalysisResult['structuredReply']['sections'] = [];
+    pushReplySection(sections, 'summary', 'OpenClaw 回复', [text]);
+
+    if (base.matchedKnowledge) {
+        pushReplySection(sections, 'actions', '知识库参考', [
+            `当前同时命中知识：${base.matchedKnowledge.title}，如现场情况一致，可与上面的 Agent 结论交叉核对。`,
+        ]);
+    }
+
+    return sections;
+}
+
+function summarizeOpenClawFailure(error: unknown) {
+    const text = String(error || 'OpenClaw 调用失败')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(' ');
+    if (!text) {
+        return 'OpenClaw 调用失败';
+    }
+    return text.length > 180 ? `${text.slice(0, 177)}...` : text;
+}
+
+function buildDirectKnowledgeAnswer(
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'],
+) {
+    const actionItems = extractKnowledgeActionItems(matchedKnowledge?.solution || '');
+    const primaryAction = actionItems[0];
+    if (!primaryAction) {
+        return '';
+    }
+
+    return ensureSentence(
+        primaryAction
+            .replace(/^目前可以先/, '可以先')
+            .replace(/^建议先/, '可以先')
+            .replace(/就不会出现这个问题/g, '一般不会再出现这个问题')
+            .replace(/可选类目就不会出现这个问题/g, '可选类目一般不会再出现这个问题'),
+    );
+}
+
+function buildPriorityCheckItems(input: {
+    report: GuangdadaReport;
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
+    followUpChecklist: string[];
+}) {
+    const normalized = normalizeText(
+        [
+            input.report.issueDescription,
+            input.matchedKnowledge?.failureMessage || '',
+            input.matchedKnowledge?.reason || '',
+            input.matchedKnowledge?.solution || '',
+        ].join('\n'),
+    );
+    const items: string[] = [];
+    const hasCategoryRestriction =
+        normalized.includes(normalizeText('商品类目不符合平台规则')) ||
+        normalized.includes(normalizeText('类目不符合平台规则'));
+    const hasCategoryGrayRelease =
+        normalized.includes(normalizeText('灰度')) &&
+        normalized.includes(normalizeText('旧类目')) &&
+        normalized.includes(normalizeText('新类目'));
+
+    if (hasCategoryGrayRelease) {
+        items.push('核对源商品店铺当前使用的是不是平台新类目');
+        items.push('核对接收店铺当前是否仍在旧类目范围，必要时重新选择目标类目后再试');
+    } else if (hasCategoryRestriction) {
+        items.push('核对源商品当前类目是否在目标店铺允许的类目范围内');
+        items.push('核对目标店铺是否支持该类目，必要时重新选择目标类目后再试');
+    }
+
+    const checklistItems = input.followUpChecklist
+        .map((item) => normalizeKnowledgeLine(item))
+        .filter((item) => Boolean(item) && looksActionable(item) && !looksLikeRuleMetadata(item));
+
+    return dedupeReplyItems([...items, ...checklistItems]).slice(0, 3);
+}
+
+function buildNoExecutableKnowledgeJudgment(input: {
+    report: GuangdadaReport;
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
+    troubleshootingResult: string;
+}) {
+    const platformLabel = getReplyPlatformLabel(input.report.platformHint);
+    const normalized = normalizeText(
+        [
+            input.report.issueDescription,
+            input.matchedKnowledge?.failureMessage || '',
+            input.matchedKnowledge?.reason || '',
+            input.troubleshootingResult,
+        ].join('\n'),
+    );
+    const troubleshootingDiagnosis = extractPrimaryTroubleshootingJudgment(input.troubleshootingResult);
+
+    if (troubleshootingDiagnosis) {
+        return ensureSentence(troubleshootingDiagnosis);
+    }
+
+    if (
+        normalized.includes(normalizeText('商品类目不符合平台规则')) ||
+        normalized.includes(normalizeText('类目不符合平台规则'))
+    ) {
+        return `从错误信息看，问题是${platformLabel}平台拒绝了商品类目。建议先核对源商品的类目是否和目标店铺当前支持的类目一致，必要时重新选择目标类目后再重试。`;
+    }
+
+    if (normalized.includes(normalizeText('无权限')) || normalized.includes(normalizeText('没有权限'))) {
+        return `从错误信息看，问题更像是${platformLabel}平台或当前店铺权限限制。建议先核对当前店铺授权状态、功能权限和操作账号是否正常。`;
+    }
+
+    if (normalized.includes(normalizeText('链接不合法')) || normalized.includes(normalizeText('链接非法'))) {
+        return '从错误信息看，问题更像是商品链接本身不符合当前复制要求。建议先核对链接格式、链接来源和当前支持的复制范围。';
+    }
+
+    return '从当前错误描述看，暂时还不能直接定位根因。建议先结合报错原文核对平台限制、操作对象和现场配置，再继续判断。';
+}
+
+function extractPrimaryTroubleshootingJudgment(text: string) {
+    const lines = normalizeTroubleshootingResult(text)
+        .split(/\r?\n/)
+        .map((item) => normalizeReplyItem(item))
+        .filter(Boolean);
+
+    const blockedPatterns = [
+        /^暂未命中可执行的知识库答案[。.]?$/,
+        /^暂未命中高置信度知识/,
+        /^建议补充/,
+        /^建议先/,
+        /^建议优先/,
+        /^如仍未解决/,
+        /^如果仍未恢复/,
+        /^补充/,
+        /^可继续联系/,
+        /^当前信息不足/,
+        /^不过当前信息还不完整/,
+        /^结合你这次的情况，建议先按上面的处理方式核对/,
+    ];
+    const genericPatterns = [
+        /^从当前错误描述看，暂时还不能直接定位根因/,
+        /^从当前错误描述看，建议先结合报错原文核对平台限制/,
+    ];
+    const diagnosisHints = [
+        '从现有代码看',
+        '从现有代码分析',
+        '代码侧',
+        '更像是',
+        '初步判断',
+        '可能原因',
+        '问题是',
+        '问题更像是',
+        '拒绝了',
+        '权限限制',
+        '类目',
+        '灰度',
+        '旧类目',
+        '新类目',
+        '链接',
+        'token',
+        '审核',
+        '素材记录',
+        '图片地址',
+        '目标图',
+    ];
+
+    const candidates = lines.filter((line) => {
+        if (blockedPatterns.some((pattern) => pattern.test(line))) {
+            return false;
+        }
+        if (genericPatterns.some((pattern) => pattern.test(line))) {
+            return false;
+        }
+        if (diagnosisHints.some((hint) => line.includes(hint))) {
+            return true;
+        }
+        return !looksActionable(line) && line.length >= 14;
+    });
+
+    return candidates[0] || '';
+}
+
+function buildFurtherInfoSuggestion(input: {
+    report: GuangdadaReport;
+    missingRequiredInputs: string[];
+}) {
+    const suggestions = ['具体操作时间'];
+
+    if (!input.report.itemId && !input.report.activityId && !input.report.orderNo) {
+        suggestions.push('商品 ID');
+    }
+
+    if (input.report.screenshotRefs.length === 0) {
+        suggestions.push('完整报错截图');
+    }
+
+    return `建议补充${formatChineseList(dedupeReplyItems(suggestions))}。`;
+}
+
+function getReplyPlatformLabel(platformHint: string) {
+    if (!platformHint || platformHint === '未明确平台' || platformHint === '多平台') {
+        return '当前';
+    }
+    return platformHint;
+}
+
+function extractKnowledgeActionItems(text: string) {
+    return dedupeReplyItems(
+        splitKnowledgeText(text).filter((item) => {
+            if (!item) {
+                return false;
+            }
+            if (looksLikeRuleMetadata(item)) {
+                return false;
+            }
+            if (/^https?:\/\//i.test(item) || /https?:\/\//i.test(item)) {
+                return false;
+            }
+            return (
+                looksActionable(item) ||
+                /(不会出现这个问题|可选类目|重试|重新选择|授权复制|同步|切到|改用)/.test(item)
+            );
+        }),
+    );
+}
+
+function extractKnowledgeReasonItems(text: string) {
+    return dedupeReplyItems(
+        splitKnowledgeText(text).filter((item) => {
+            if (!item) {
+                return false;
+            }
+            if (looksLikeRuleMetadata(item)) {
+                return false;
+            }
+            return (
+                /(因为|导致|限制|拒绝|不匹配|异常|失败|灰度|旧类目|新类目|规则)/.test(item) &&
+                !looksActionable(item)
+            );
+        }),
+    ).slice(0, 2);
+}
+
+function splitKnowledgeText(text: string) {
+    return sanitizeKnowledgeText(text)
+        .split(/\r?\n/)
+        .flatMap((line) => line.split(/[；;]\s*/))
+        .map((item) => normalizeKnowledgeLine(item))
+        .filter(Boolean);
+}
+
+function normalizeKnowledgeLine(text: string) {
+    return normalizeReplyItem(text)
+        .replace(/^(临时处理方式|解决方式|解决方案|处理方式|处理建议|排查建议|建议优先确认|操作教程|教程链接|参考链接)[:：]?\s*/i, '')
+        .replace(/^(这个情况是因为|失败原因|问题原因|原因)[:：]?\s*/i, '')
+        .replace(/^亲[，,\s]*/, '')
+        .replace(/^提示[:：]?\s*/, '')
+        .replace(/^[^：\n]*教程[:：]\s*https?:\/\/\S+/i, '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .trim();
+}
+
+function ensureSentence(text: string) {
+    if (!text) {
+        return '';
+    }
+
+    return /[。！？.!?]$/.test(text) ? text : `${text}。`;
+}
+
+function formatChineseList(items: string[]) {
+    if (items.length <= 1) {
+        return items[0] || '';
+    }
+    if (items.length === 2) {
+        const connector = /[A-Za-z0-9]/.test(items[0]) || /[A-Za-z0-9]/.test(items[1]) ? ' 和' : '和';
+        return `${items[0]}${connector}${items[1]}`;
+    }
+    const lastConnector =
+        /[A-Za-z0-9]/.test(items[items.length - 2]) || /[A-Za-z0-9]/.test(items[items.length - 1])
+            ? ' 和'
+            : '和';
+    return `${items.slice(0, -1).join('、')}${lastConnector}${items[items.length - 1]}`;
+}
+
+function buildReplyActionItems(input: {
+    matched: boolean;
+    needsHuman: boolean;
+    missingRequiredInputs: string[];
+    followUpChecklist: string[];
+    troubleshootingResult: string;
+}) {
+    const troubleshootingActions = extractActionItemsFromTroubleshooting(input.troubleshootingResult);
+
+    if (input.missingRequiredInputs.length > 0) {
+        if (troubleshootingActions.length > 0) {
+            return dedupeReplyItems([
+                ...troubleshootingActions,
+                `补充${input.missingRequiredInputs.join('、')}`,
+            ]).slice(0, 4);
+        }
+
+        return dedupeReplyItems([
+            '先补齐上述信息后再继续分析',
+            input.needsHuman ? '如果现场影响持续，建议尽快升级人工进一步跟进' : '',
+        ]);
+    }
+
+    const checklistItems = dedupeReplyItems(
+        input.followUpChecklist
+            .map((item) => normalizeReplyItem(item))
+            .filter((item) => Boolean(item) && !item.startsWith('补充')),
+    );
+    if (checklistItems.length > 0) {
+        return checklistItems.slice(0, 4);
+    }
+
+    return troubleshootingActions;
+}
+
+function pushReplySection(
+    sections: GuangdadaAnalysisResult['structuredReply']['sections'],
+    key: GuangdadaAnalysisResult['structuredReply']['sections'][number]['key'],
+    title: string,
+    items: string[],
+) {
+    const normalizedItems = dedupeReplyItems(items);
+    if (normalizedItems.length === 0) {
+        return;
+    }
+    sections.push({
+        key,
+        title,
+        items: normalizedItems,
+    });
+}
+
+function renderStructuredReplyText(sections: GuangdadaAnalysisResult['structuredReply']['sections']) {
+    const lines: string[] = [];
+
+    sections.forEach((section) => {
+        lines.push('');
+        if (section.key === 'summary') {
+            lines.push(...section.items);
+            return;
+        }
+
+        if (section.items.length === 1) {
+            lines.push(`【${section.title}】${section.items[0]}`);
+            return;
+        }
+
+        lines.push(`【${section.title}】`);
+        section.items.forEach((item, index) => {
+            lines.push(`${index + 1}. ${item}`);
+        });
+    });
+
+    return lines.join('\n').trim();
+}
+
+function toReplySectionItems(text: string) {
+    return dedupeReplyItems(splitReplySectionText(sanitizeKnowledgeText(text)));
+}
+
+function splitReplySectionText(text: string) {
+    if (!text) {
+        return [];
+    }
+
+    const directLines = text
+        .split(/\r?\n/)
+        .map((item) => normalizeReplyItem(item))
+        .filter(Boolean);
+
+    if (directLines.length > 1) {
+        return directLines;
+    }
+
+    const inlineParts = text
+        .split(/[；;]\s*/)
+        .map((item) => normalizeReplyItem(item))
+        .filter(Boolean);
+
+    if (inlineParts.length > 1 && inlineParts.every((item) => item.length <= 60)) {
+        return inlineParts;
+    }
+
+    return directLines;
+}
+
+function normalizeReplyItem(text: string) {
+    return text
+        .replace(/^[-*•]\s*/, '')
+        .replace(/^\d+[.)、\s]*/, '')
+        .replace(/^[【\[]?(结论|原因|解决方案|解决方式|处理方式|处理建议|排查建议|排查\/处理建议|需补充信息|补充信息|人工跟进|当前判断)[】\]]?[:：]\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function dedupeReplyItems(items: string[]) {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+
+    for (const rawItem of items) {
+        const item = normalizeReplyItem(rawItem);
+        if (!item) {
+            continue;
+        }
+
+        const normalized = normalizeText(item).replace(/[，。；：,.]/g, '');
+        if (!normalized || seen.has(normalized)) {
+            continue;
+        }
+
+        seen.add(normalized);
+        deduped.push(item);
+    }
+
+    return deduped;
+}
+
+function extractActionItemsFromTroubleshooting(text: string) {
+    const actionItems: string[] = [];
+    const lines = normalizeTroubleshootingResult(text)
+        .split(/\r?\n/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+    for (const line of lines) {
+        const candidates = line
+            .split(/[；;]\s*/)
+            .map((item) => normalizeReplyItem(item))
+            .filter(Boolean);
+
+        for (const candidate of candidates) {
+            if (
+                /(从现有代码分析|从现有代码看|初步更像是|更像是|不一定代表|更常见的是)/.test(
+                    candidate,
+                )
+            ) {
+                continue;
+            }
+            if (
+                looksActionable(candidate) ||
+                /(建议|优先|补齐|补充|继续分析|继续判断|继续排查|人工跟进|升级人工|联系)/.test(candidate)
+            ) {
+                actionItems.push(candidate);
+            }
+        }
+    }
+
+    return dedupeReplyItems(actionItems).slice(0, 4);
+}
+
 function buildMatchedTroubleshootingFallback(input: {
     report: GuangdadaReport;
     topMatch: GuangdadaMatch | null;
     requiredInputStatus: 'complete' | 'incomplete';
     missingRequiredInputs: string[];
     followUpChecklist: string[];
+    codebaseConclusion: string[] | null;
 }) {
     const reason = input.topMatch ? resolveKnowledgeReason(input.topMatch) : '';
     const solution = input.topMatch ? resolveKnowledgeSolution(input.topMatch) : '';
     const followUpText = buildActionableChecklistText(input.followUpChecklist);
-
-    return [
+    const lines = [
         solution
             ? `${solution}${solution.endsWith('。') ? '' : '。'}`
             : reason
               ? `当前更接近的原因是：${reason}${reason.endsWith('。') ? '' : '。'}`
               : '当前虽然命中了知识库，但这条知识没有沉淀出明确、可直接执行的处理方式。',
-        input.requiredInputStatus === 'complete'
-            ? followUpText
-                ? `结合你这次的情况，建议先按上面的处理方式核对，并重点确认：${followUpText}。如果确认后仍未恢复，再补充具体操作时间、报错细节和截图继续判断。`
-                : '结合你这次的情况，建议先按上面的处理方式核对；如果确认后仍未恢复，再补充具体操作时间、报错细节和截图继续判断。'
-            : `不过当前信息还不完整，还缺少：${input.missingRequiredInputs.join('、')}。建议先补齐这些信息，再继续按知识库思路判断。`,
     ];
+
+    if (input.codebaseConclusion) {
+        lines.push(...input.codebaseConclusion);
+    }
+
+    lines.push(
+        input.requiredInputStatus === 'complete'
+            ? input.codebaseConclusion
+                ? followUpText
+                    ? `结合你这次的情况，额外建议重点确认：${followUpText}。`
+                    : '如果按上面的处理思路核对后仍未恢复，再补充具体操作时间、报错细节和截图继续判断。'
+                : followUpText
+                  ? `结合你这次的情况，建议先按上面的处理方式核对，并重点确认：${followUpText}。如果确认后仍未恢复，再补充具体操作时间、报错细节和截图继续判断。`
+                  : '结合你这次的情况，建议先按上面的处理方式核对；如果确认后仍未恢复，再补充具体操作时间、报错细节和截图继续判断。'
+            : `不过当前信息还不完整，还缺少：${input.missingRequiredInputs.join('、')}。建议先补齐这些信息，再继续按知识库思路判断。`,
+    );
+
+    return lines;
 }
 
 function buildUnmatchedTroubleshootingFallback(input: {
@@ -481,13 +1680,16 @@ function buildUnmatchedTroubleshootingFallback(input: {
     missingRequiredInputs: string[];
     codebaseContext: string;
     functionScenario: GuangdadaFunctionScenario;
+    codebaseConclusion: string[] | null;
 }) {
     const symptom = input.report.issueDescription || '当前问题现象还没有被完整描述';
-    const codebaseConclusion = buildCodebaseDrivenConclusion({
-        report: input.report,
-        functionScenario: input.functionScenario,
-        codebaseContext: input.codebaseContext,
-    });
+    const codebaseConclusion =
+        input.codebaseConclusion ||
+        buildCodebaseDrivenConclusion({
+            report: input.report,
+            functionScenario: input.functionScenario,
+            codebaseContext: input.codebaseContext,
+        });
 
     if (codebaseConclusion) {
         return codebaseConclusion;
@@ -509,11 +1711,14 @@ async function buildCodebaseContext(
     report: GuangdadaReport,
     functionScenario: GuangdadaFunctionScenario,
     issueCategory: GuangdadaIssueCategory,
-) {
-    try {
-        await access(MUSTANG_VIEW_COMMON_PATH);
-    } catch {
-        return '';
+): Promise<GuangdadaCodebaseContextResult> {
+    const codebaseRoots = await resolveGuangdadaCodebaseRoots();
+    if (codebaseRoots.length === 0) {
+        return {
+            text: '',
+            roots: [],
+            snippets: [],
+        };
     }
 
     const searchTerms = buildCodebaseSearchTerms(
@@ -522,70 +1727,312 @@ async function buildCodebaseContext(
         issueCategory,
     );
     if (searchTerms.length === 0) {
-        return '';
+        return {
+            text: '',
+            roots: codebaseRoots,
+            snippets: [],
+        };
     }
 
-    const snippets: Array<{ file: string; lines: string[] }> = [];
+    const snippetMap = new Map<string, GuangdadaCodebaseSnippet>();
     const seenFiles = new Set<string>();
 
     for (const term of searchTerms) {
-        try {
-            const { stdout } = await execFileAsync(
-                RG_BINARY_PATH,
-                ['-n', '-i', '-m', '4', term, MUSTANG_VIEW_COMMON_PATH],
-                {
-                    maxBuffer: 512 * 1024,
-                },
-            );
-            const lines = stdout
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean)
-                .slice(0, 6);
+        for (const root of codebaseRoots) {
+            try {
+                const { stdout } = await execFileAsync(
+                    RG_BINARY_PATH,
+                    [
+                        '-n',
+                        '-i',
+                        '-m',
+                        '4',
+                        '--glob',
+                        '!**/node_modules/**',
+                        '--glob',
+                        '!**/.git/**',
+                        '--glob',
+                        '!**/.next/**',
+                        '--glob',
+                        '!**/dist/**',
+                        '--glob',
+                        '!**/coverage/**',
+                        term,
+                        root,
+                    ],
+                    {
+                        maxBuffer: 512 * 1024,
+                    },
+                );
+                const lines = stdout
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .slice(0, 6);
 
-            for (const line of lines) {
-                const matched = line.match(/^(.+?):(\d+):(.*)$/);
-                if (!matched) {
-                    continue;
-                }
-                const file = matched[1];
-                if (seenFiles.has(file)) {
-                    const existing = snippets.find((item) => item.file === file);
-                    if (existing && existing.lines.length < 3) {
-                        existing.lines.push(`${matched[2]}: ${matched[3].trim()}`);
+                for (const line of lines) {
+                    const matched = line.match(/^(.+?):(\d+):(.*)$/);
+                    if (!matched) {
+                        continue;
                     }
-                    continue;
+                    const file = matched[1];
+                    const formattedLine = `${matched[2]}: ${matched[3].trim()}`;
+                    if (seenFiles.has(file)) {
+                        const existing = snippetMap.get(file);
+                        if (
+                            existing &&
+                            existing.lines.length < 3 &&
+                            !existing.lines.includes(formattedLine)
+                        ) {
+                            existing.lines.push(formattedLine);
+                        }
+                        continue;
+                    }
+
+                    const snippet = {
+                        root,
+                        file,
+                        lines: [formattedLine],
+                    } satisfies GuangdadaCodebaseSnippet;
+                    snippetMap.set(file, snippet);
+                    seenFiles.add(file);
                 }
-
-                snippets.push({
-                    file,
-                    lines: [`${matched[2]}: ${matched[3].trim()}`],
-                });
-                seenFiles.add(file);
-
-                if (snippets.length >= 4) {
-                    break;
-                }
+            } catch {
+                continue;
             }
+        }
+    }
 
-            if (snippets.length >= 4) {
-                break;
-            }
+    const snippets = rankCodebaseSnippets({
+        snippets: Array.from(snippetMap.values()),
+        issueDescription: `${report.issueDescription}\n${report.rawText}`,
+        functionScenario,
+        issueCategory,
+    }).slice(0, 4);
+
+    if (snippets.length === 0) {
+        return {
+            text: '',
+            roots: codebaseRoots,
+            snippets: [],
+        };
+    }
+
+    return {
+        text: snippets
+            .map(
+                (item, index) =>
+                    `【代码片段${index + 1}】${formatCodebaseSnippetLabel(item)}\n${item.lines.join('\n')}`,
+            )
+            .join('\n\n'),
+        roots: codebaseRoots,
+        snippets,
+    };
+}
+
+async function resolveGuangdadaCodebaseRoots() {
+    const configuredRoots = [
+        ...splitGuangdadaPathList(resolveProjectEnvValue('GUANGDADA_CODEBASE_ROOTS')),
+        ...splitGuangdadaPathList(resolveProjectEnvValue('GUANGDADA_OPENCLAW_WORKDIR')),
+        ...splitGuangdadaPathList(resolveProjectEnvValue('MULTI_ROLE_TEST_DIR')),
+    ];
+    const repoUrlAliases = [
+        ...splitGuangdadaPathList(resolveProjectEnvValue('GUANGDADA_CODEBASE_REPO_URLS')),
+        ...DEFAULT_GUANGDADA_CODEBASE_REPO_URLS,
+    ];
+    const discoveredRoots = await discoverGuangdadaRepoRoots(
+        [
+            ...configuredRoots.map((item) => path.dirname(path.resolve(item))),
+            ...DEFAULT_GUANGDADA_CODEBASE_DISCOVERY_PARENTS,
+        ],
+        repoUrlAliases,
+    );
+    const candidates = [
+        ...configuredRoots,
+        ...discoveredRoots,
+        ...DEFAULT_GUANGDADA_CODEBASE_ROOTS,
+    ];
+    const roots: string[] = [];
+    const seen = new Set<string>();
+
+    for (const candidate of candidates) {
+        const normalized = path.resolve(candidate);
+        if (!normalized || seen.has(normalized)) {
+            continue;
+        }
+
+        try {
+            await access(normalized);
+            seen.add(normalized);
+            roots.push(normalized);
         } catch {
             continue;
         }
     }
 
-    if (snippets.length === 0) {
+    return roots;
+}
+
+async function discoverGuangdadaRepoRoots(parentDirs: string[], repoUrlAliases: string[]) {
+    const normalizedAliases = repoUrlAliases
+        .map((item) => normalizeGitRemoteUrl(item))
+        .filter(Boolean);
+    if (normalizedAliases.length === 0) {
+        return [];
+    }
+
+    const roots: string[] = [];
+    const seenParents = new Set<string>();
+
+    for (const parentDir of parentDirs) {
+        const resolvedParent = path.resolve(parentDir);
+        if (!resolvedParent || seenParents.has(resolvedParent)) {
+            continue;
+        }
+        seenParents.add(resolvedParent);
+
+        const candidates = await listPotentialRepoCandidates(resolvedParent);
+        for (const candidate of candidates) {
+            const remoteUrl = readGitOriginUrl(candidate);
+            if (!remoteUrl) {
+                continue;
+            }
+
+            const normalizedRemoteUrl = normalizeGitRemoteUrl(remoteUrl);
+            if (!normalizedRemoteUrl || !normalizedAliases.includes(normalizedRemoteUrl)) {
+                continue;
+            }
+
+            roots.push(candidate);
+        }
+    }
+
+    return Array.from(new Set(roots));
+}
+
+async function listPotentialRepoCandidates(parentDir: string) {
+    try {
+        await access(parentDir);
+    } catch {
+        return [];
+    }
+
+    const candidates: string[] = [];
+    if (looksLikeGitRepository(parentDir)) {
+        candidates.push(parentDir);
+    }
+
+    try {
+        const entries = await readdir(parentDir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (!entry.isDirectory()) {
+                continue;
+            }
+
+            const fullPath = path.join(parentDir, entry.name);
+            if (looksLikeGitRepository(fullPath)) {
+                candidates.push(fullPath);
+            }
+        }
+    } catch {
+        return candidates;
+    }
+
+    return candidates;
+}
+
+function looksLikeGitRepository(repoPath: string) {
+    return existsSync(path.join(repoPath, '.git'));
+}
+
+function readGitOriginUrl(repoPath: string) {
+    const configPath = resolveGitConfigPath(repoPath);
+    if (!configPath || !existsSync(configPath)) {
         return '';
     }
 
-    return snippets
-        .map(
-            (item, index) =>
-                `【代码片段${index + 1}】${item.file.replace(`${MUSTANG_VIEW_COMMON_PATH}/`, '')}\n${item.lines.join('\n')}`,
-        )
-        .join('\n\n');
+    try {
+        const content = readFileSync(configPath, 'utf8');
+        const remoteBlock = content.match(/\[remote "origin"\]([\s\S]*?)(?:\n\[|$)/);
+        if (!remoteBlock?.[1]) {
+            return '';
+        }
+
+        const urlLine = remoteBlock[1]
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find((line) => line.startsWith('url = '));
+
+        return urlLine ? urlLine.replace(/^url = /, '').trim() : '';
+    } catch {
+        return '';
+    }
+}
+
+function resolveGitConfigPath(repoPath: string) {
+    const dotGitPath = path.join(repoPath, '.git');
+    const configInDir = path.join(dotGitPath, 'config');
+    if (existsSync(configInDir)) {
+        return configInDir;
+    }
+
+    if (!existsSync(dotGitPath)) {
+        return '';
+    }
+
+    try {
+        const dotGitContent = readFileSync(dotGitPath, 'utf8');
+        const matched = dotGitContent.match(/gitdir:\s*(.+)\s*$/i);
+        if (!matched?.[1]) {
+            return '';
+        }
+
+        const gitDir = path.resolve(repoPath, matched[1].trim());
+        const configPath = path.join(gitDir, 'config');
+        return existsSync(configPath) ? configPath : '';
+    } catch {
+        return '';
+    }
+}
+
+function normalizeGitRemoteUrl(value: string) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) {
+        return '';
+    }
+
+    return trimmed
+        .replace(/^git@/, '')
+        .replace(/^ssh:\/\//, '')
+        .replace(/^https?:\/\//, '')
+        .replace(/:/, '/')
+        .replace(/\.git$/, '')
+        .replace(/\/+$/, '')
+        .toLowerCase();
+}
+
+function splitGuangdadaPathList(value: string) {
+    return value
+        .split(/[\n,;]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+}
+
+function formatCodebaseSnippetLabel(snippet: GuangdadaCodebaseSnippet) {
+    const relativePath = path.relative(snippet.root, snippet.file).replace(/\\/g, '/');
+    const rootName = path.basename(snippet.root) || snippet.root;
+    return relativePath ? `${rootName}/${relativePath}` : rootName;
+}
+
+function buildCodebaseTraceSummary(context: GuangdadaCodebaseContextResult) {
+    if (context.snippets.length === 0) {
+        if (context.roots.length === 0) {
+            return '未配置可搜索的代码仓库路径';
+        }
+        return `已搜索 ${context.roots.length} 个代码仓库根目录，但未找到相关代码片段`;
+    }
+
+    return `已在 ${context.roots.length} 个代码仓库根目录中命中 ${context.snippets.length} 处相关代码片段`;
 }
 
 function resolveKnowledgeReason(match: GuangdadaMatch) {
@@ -782,20 +2229,51 @@ function buildActionableChecklistText(items: string[]) {
         .join('；');
 }
 
-export function parseIssueReport(text = ''): GuangdadaReport {
+/**
+ * 钉钉富文本常把「*平台/应用：」与「小红书」拆成两行，导致字段值为空并误用默认模块。
+ * 仅合并「平台/应用」标签行后无值、下一行短且无冒号」的情况。
+ */
+export function mergeOrphanLabelContinuationLines(text: string): string {
     const lines = text
+        .split(/\r?\n/)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+    const merged: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const isPlatformLabelOnly =
+            /^\*?\s*平台\/应用\s*[:：]\s*$/i.test(line) || /^\*?\s*平台应用\s*[:：]\s*$/i.test(line);
+        const next = lines[i + 1];
+        if (isPlatformLabelOnly && next) {
+            const nt = next.trim();
+            if (nt.length > 0 && nt.length <= 48 && !/[：:]/.test(nt)) {
+                merged.push(`${line.replace(/\s+$/, '')}${nt}`);
+                i += 1;
+                continue;
+            }
+        }
+        merged.push(line);
+    }
+    return merged.join('\n');
+}
+
+export function parseIssueReport(text = ''): GuangdadaReport {
+    const mergedText = mergeOrphanLabelContinuationLines(text.trim());
+    const lines = mergedText
         .split(/\r?\n/)
         .map((item) => item.trim())
         .filter(Boolean);
     const report: GuangdadaReport = {
-        rawText: text.trim(),
-        platformHint: detectPlatformHint(text),
+        rawText: mergedText,
+        platformHint: detectPlatformHint(mergedText),
         sellerId: '',
         itemId: '',
         activityId: '',
         orderNo: '',
         businessIdBundle: '',
         issueDescription: '',
+        requirementDetail: '',
+        platformApplication: '',
         screenshotRefs: [],
         summary: '',
         missingFields: [],
@@ -804,10 +2282,11 @@ export function parseIssueReport(text = ''): GuangdadaReport {
     const freeTextLines: string[] = [];
 
     for (const line of lines) {
+        const normalizedFreeTextLine = stripBotMention(line);
         const parsedField = parseFieldLine(line);
         if (!parsedField) {
-            if (line.trim()) {
-                freeTextLines.push(stripBotMention(line));
+            if (normalizedFreeTextLine) {
+                freeTextLines.push(normalizedFreeTextLine);
             }
             continue;
         }
@@ -836,15 +2315,42 @@ export function parseIssueReport(text = ''): GuangdadaReport {
             continue;
         }
 
+        if (labels.some((item) => isKnownField(item, FIELD_LABELS.requirementDetail))) {
+            report.requirementDetail = value;
+            continue;
+        }
+
+        if (labels.some((item) => isKnownField(item, FIELD_LABELS.platformApplication))) {
+            report.platformApplication = value;
+            continue;
+        }
+
         if (labels.some((item) => isKnownField(item, FIELD_LABELS.screenshot))) {
             if (value) {
                 report.screenshotRefs.push(value);
             }
+            continue;
+        }
+
+        const supplementaryLabels = labels.filter((item) => isSupplementaryContextLabel(item));
+        if (supplementaryLabels.length > 0 && value) {
+            freeTextLines.push(
+                supplementaryLabels.map((label) => `${label}：${value}`).join('\n'),
+            );
+            continue;
+        }
+
+        // Preserve unknown "文本：内容" lines as issue context instead of dropping them.
+        if (normalizedFreeTextLine) {
+            freeTextLines.push(normalizedFreeTextLine);
         }
     }
 
-    if (!report.issueDescription && freeTextLines.length > 0) {
-        report.issueDescription = freeTextLines.join('\n').trim();
+    if (freeTextLines.length > 0) {
+        const supplementaryText = freeTextLines.join('\n').trim();
+        report.issueDescription = report.issueDescription
+            ? `${report.issueDescription}\n${supplementaryText}`.trim()
+            : supplementaryText;
     }
 
     report.screenshotRefs = Array.from(new Set(report.screenshotRefs.filter(Boolean)));
@@ -861,7 +2367,27 @@ async function findMatchedScenarios(
         platformHints: GuangdadaPlatform[];
     },
 ): Promise<GuangdadaMatch[]> {
+    const isTbgrAnalysis = context.platformHints.includes('tbgr');
+    const tbgrTabAliases = [
+        ...getRuleTypeTabAliases('tbgr属性报错'),
+        ...getRuleTypeTabAliases('tbgr活动报名'),
+    ];
     const rules = await prisma.rule.findMany({
+        where: isTbgrAnalysis
+            ? {
+                  OR: [
+                      { platform: 'tbgr' },
+                      { tabType: { in: Array.from(new Set(tbgrTabAliases)) } },
+                  ],
+              }
+            : {
+                  NOT: {
+                      OR: [
+                          { platform: 'tbgr' },
+                          { tabType: { in: Array.from(new Set(tbgrTabAliases)) } },
+                      ],
+                  },
+              },
         orderBy: { updatedAt: 'desc' },
     });
 
@@ -882,6 +2408,7 @@ async function findMatchedScenarios(
             code: rule.code,
             title: rule.title,
             platform: rule.platform,
+            tabType: normalizeRuleTypeTab(rule.tabType) || rule.tabType,
             module: rule.ruleType,
             issueDescription: report.issueDescription,
             functionName: rule.functionName || derivedFields.functionName,
@@ -927,6 +2454,7 @@ async function buildMerchantServiceScript(input: {
     matched: boolean;
     missingRequiredInputs: string[];
     followUpChecklist: string[];
+    matchedKnowledge: GuangdadaAnalysisResult['matchedKnowledge'];
 }) {
     if (OPENAI_API_KEY) {
         const { system, user } = buildGuangdadaMerchantReplyPrompt({
@@ -966,20 +2494,33 @@ async function buildMerchantServiceScript(input: {
     }
 
     const lines: string[] = [];
+    const directKnowledgeAnswer = buildDirectKnowledgeAnswer(input.matchedKnowledge);
 
-    if (input.matched) {
-        lines.push('这边先帮您初步核对了一下。');
-        lines.push(input.troubleshootingResult);
-        if (input.followUpChecklist.length > 0) {
-            lines.push(`建议您优先确认：${input.followUpChecklist.slice(0, 2).join('；')}`);
+    if (directKnowledgeAnswer) {
+        lines.push(directKnowledgeAnswer);
+        const priorityChecks = buildPriorityCheckItems({
+            report: input.report,
+            matchedKnowledge: input.matchedKnowledge,
+            followUpChecklist: input.followUpChecklist,
+        });
+        if (priorityChecks.length > 0) {
+            lines.push(`建议优先确认：${priorityChecks.join('；')}。`);
         }
-        lines.push('如果补充信息后仍未恢复，我们会继续协助跟进。');
     } else {
-        lines.push('这边已先帮您记录并初步核查。');
-        lines.push('目前暂未命中已有知识库答案，已转人工进一步排查。');
-        if (input.missingRequiredInputs.length > 0) {
-            lines.push(`辛苦补充一下 ${input.missingRequiredInputs.join('、')}，方便我们更快确认原因。`);
-        }
+        lines.push('暂未命中可执行的知识库答案。');
+        lines.push(
+            buildNoExecutableKnowledgeJudgment({
+                report: input.report,
+                matchedKnowledge: input.matchedKnowledge,
+                troubleshootingResult: input.troubleshootingResult,
+            }),
+        );
+        lines.push(
+            buildFurtherInfoSuggestion({
+                report: input.report,
+                missingRequiredInputs: input.missingRequiredInputs,
+            }),
+        );
     }
 
     return lines.join('\n');
@@ -1033,14 +2574,45 @@ function buildPingCodeDraft<T extends 'issue' | 'requirement'>(input: {
 }) {
     return buildGuangdadaPingCodeDraftTemplate({
         registerMode: input.registerMode,
-        summary: input.report.summary,
-        sellerId: input.report.sellerId || '未提供',
-        itemId: input.report.itemId || '未提供',
-        activityId: input.report.activityId || '未提供',
-        orderNo: input.report.orderNo || '未提供',
-        issueDescription: input.report.issueDescription || '未提供',
-        troubleshootingResult: `${input.summary}\n${input.answer}`.trim(),
+        rawText: input.report.rawText,
+        summary: input.summary,
+        sellerId: input.report.sellerId,
+        itemId: input.report.itemId,
+        activityId: input.report.activityId,
+        orderNo: input.report.orderNo,
+        issueDescription: input.report.issueDescription,
+        requirementDetail: input.report.requirementDetail,
+        screenshotRefs: input.report.screenshotRefs,
+        troubleshootingResult: input.answer,
         followUpChecklist: input.followUpChecklist,
+    }) as {
+        mode: T;
+        title: string;
+        description: string;
+        suggestedAction: string;
+    };
+}
+
+export function buildGuangdadaPingCodeDraftFromRawText<T extends 'issue' | 'requirement'>(
+    rawText: string,
+    registerMode: T,
+    screenshotRefs: string[] = [],
+) {
+    const report = parseIssueReport(rawText);
+    report.screenshotRefs = Array.from(new Set([...(report.screenshotRefs || []), ...screenshotRefs.filter(Boolean)]));
+    return buildGuangdadaPingCodeDraftTemplate({
+        registerMode,
+        rawText: report.rawText,
+        summary: report.summary,
+        sellerId: report.sellerId,
+        itemId: report.itemId,
+        activityId: report.activityId,
+        orderNo: report.orderNo,
+        issueDescription: report.issueDescription,
+        requirementDetail: report.requirementDetail,
+        screenshotRefs: report.screenshotRefs,
+        troubleshootingResult: '',
+        followUpChecklist: [],
     }) as {
         mode: T;
         title: string;
@@ -1107,8 +2679,9 @@ function parseFieldLine(line: string) {
         return null;
     }
 
+    /** 勿用 `/` 分割：`平台/应用` 等标签含斜杠，拆开会无法匹配 FIELD_LABELS */
     const labels = plainMatch[1]
-        .split(/[、/,，]/)
+        .split(/[、,，]/)
         .map((item) => item.trim())
         .filter(Boolean);
 
@@ -1161,8 +2734,30 @@ function stripBotMention(line: string) {
 }
 
 function isKnownField(label: string, aliases: string[]) {
-    const normalizedLabel = normalizeText(label);
-    return aliases.some((alias) => normalizeText(alias) === normalizedLabel);
+    const normalizedLabel = normalizeFieldLabel(label);
+    return aliases.some((alias) => normalizeFieldLabel(alias) === normalizedLabel);
+}
+
+function isSupplementaryContextLabel(label: string) {
+    return isKnownField(label, SUPPLEMENTARY_CONTEXT_LABELS);
+}
+
+function normalizeFieldLabel(label: string) {
+    return normalizeText(label).replace(/\d+$/, '');
+}
+
+function appendIssueDescription(current: string, next: string) {
+    const cleanedNext = stripBotMention(next).trim();
+    if (!cleanedNext) {
+        return current;
+    }
+    if (!current) {
+        return cleanedNext;
+    }
+    if (normalizeText(current).includes(normalizeText(cleanedNext))) {
+        return current;
+    }
+    return `${current}\n${cleanedNext}`.trim();
 }
 
 function extractKeywords(report: GuangdadaReport) {
@@ -1192,6 +2787,7 @@ function createMatch(input: {
     code: string;
     title: string;
     platform: string;
+    tabType: string;
     module: string;
     issueDescription: string;
     functionName: string;
@@ -1215,7 +2811,7 @@ function createMatch(input: {
     const titleText = normalizeText(input.title);
     const primaryCandidateText = normalizeText(`${input.failureMessage}\n${input.problemDescription}`);
     const supportText = normalizeText(
-        `${input.platform}\n${input.module}\n${input.functionName}\n${input.remark}\n${input.sopContent}\n${input.cause}\n${input.failureReason}\n${input.solution}\n${input.commands ?? ''}\n${input.links ?? ''}`,
+        `${input.platform}\n${input.tabType}\n${input.module}\n${input.functionName}\n${input.remark}\n${input.sopContent}\n${input.cause}\n${input.failureReason}\n${input.solution}\n${input.commands ?? ''}\n${input.links ?? ''}`,
     );
     const categoryText = normalizeText(`${input.platform}\n${input.module}\n${input.title}`);
 
@@ -1265,15 +2861,27 @@ function createMatch(input: {
         input.problemDescription,
         input.functionName,
     );
+    const functionNameBonus = matchFunctionNameBonus(
+        input.searchableText,
+        input.functionName,
+        `${titleText}${supportText}`,
+    );
     const strongIssueMatch =
         failureMessageBonus >= 0.4 ||
+        functionNameBonus >= 0.18 ||
         (failureMessageBonus >= 0.28 && baseConfidence >= 0.5) ||
         (baseConfidence >= 0.72 && exactPhraseBonus >= 0.12);
 
     let confidence = Number(
         Math.min(
             0.99,
-            baseConfidence + categoryBonus + functionBonus + platformBonus + exactPhraseBonus + failureMessageBonus,
+            baseConfidence +
+                categoryBonus +
+                functionBonus +
+                platformBonus +
+                exactPhraseBonus +
+                failureMessageBonus +
+                functionNameBonus,
         ).toFixed(2),
     );
 
@@ -1286,6 +2894,7 @@ function createMatch(input: {
         code: input.code,
         title: input.title,
         platform: input.platform,
+        tabType: input.tabType,
         module: input.module,
         functionName: input.functionName,
         failureMessage: input.failureMessage,
@@ -1326,6 +2935,20 @@ function buildCodebaseSearchTerms(
     const raw = issueDescription || '';
     const normalized = normalizeText(raw);
     const terms = new Set<string>();
+    const hasMainImageBatchSignal =
+        normalized.includes(normalizeText('批量换主图')) ||
+        normalized.includes(normalizeText('批量替换主图')) ||
+        normalized.includes(normalizeText('替换主图')) ||
+        normalized.includes(normalizeText('换主图'));
+    const hasDetailBatchSignal =
+        normalized.includes(normalizeText('批量处理详情图')) ||
+        normalized.includes(normalizeText('详情图替换')) ||
+        normalized.includes(normalizeText('替换详情图')) ||
+        normalized.includes(normalizeText('指定详情图')) ||
+        normalized.includes(normalizeText('指定图片')) ||
+        normalized.includes(normalizeText('目标图片')) ||
+        normalized.includes(normalizeText('详情页')) ||
+        normalized.includes(normalizeText('未找到指定的目标图片'));
 
     if (functionScenario === '复制商品') {
         terms.add('类目映射配置');
@@ -1347,6 +2970,38 @@ function buildCodebaseSearchTerms(
         terms.add('getConfigCategoryByItem');
         terms.add('platformCategoryId');
         terms.add('裂变商品');
+    }
+
+    if (
+        hasMainImageBatchSignal ||
+        (
+            functionScenario === '批量修改' &&
+            issueCategory === '图片、主图、海报、SKU 结构问题' &&
+            normalized.includes(normalizeText('主图'))
+        )
+    ) {
+        terms.add('批量换主图');
+        terms.add('main-img');
+        terms.add('替换主图');
+        terms.add('平台审核通过，待展示');
+        terms.add('3～4 个小时审核时间');
+        terms.add('待展示');
+        terms.add('start_at');
+    }
+
+    if (
+        (functionScenario === '批量修改' &&
+            (issueCategory === '图片、主图、海报、SKU 结构问题' || hasDetailBatchSignal)) ||
+        hasDetailBatchSignal
+    ) {
+        terms.add('target_image');
+        terms.add('origin_image');
+        terms.add('replace_image');
+        terms.add('change_of_images');
+        terms.add('detail-batch');
+        terms.add('custom-templet');
+        terms.add('批量处理详情图');
+        terms.add('未找到指定的目标图片');
     }
 
     if (issueCategory === '链接、插件、登录、授权问题') {
@@ -1430,6 +3085,64 @@ function buildCodebaseDrivenConclusion(input: {
         normalizedIssue.includes(normalizeText('类目')) ||
         normalizedIssue.includes(normalizeText('审核失败')) ||
         normalizedIssue.includes(normalizeText('审核'));
+    const hasBatchMainImageSignal =
+        normalizedIssue.includes(normalizeText('批量换主图')) ||
+        normalizedIssue.includes(normalizeText('批量替换主图')) ||
+        normalizedIssue.includes(normalizeText('替换主图')) ||
+        normalizedIssue.includes(normalizeText('换主图'));
+    const hasAuditApprovedButPendingDisplaySignal =
+        normalizedIssue.includes(normalizeText('审核通过')) ||
+        normalizedIssue.includes(normalizeText('审核记录')) ||
+        normalizedIssue.includes(normalizeText('没生效')) ||
+        normalizedIssue.includes(normalizeText('未生效'));
+    const hasMainImageDisplayDelaySignal =
+        normalizedContext.includes(normalizeText('平台审核通过，待展示')) ||
+        normalizedContext.includes(normalizeText('到了定时时间再展示')) ||
+        normalizedContext.includes(normalizeText('创建的时候就会发起平台审核')) ||
+        normalizedContext.includes(normalizeText('需要平台 3～4 个小时审核时间')) ||
+        normalizedContext.includes(normalizeText('3～4个小时审核时间')) ||
+        normalizedContext.includes(normalizeText('需要平台34个小时审核时间')) ||
+        normalizedContext.includes('start_at');
+    const hasDetailBatchSignal =
+        normalizedIssue.includes(normalizeText('详情图')) ||
+        normalizedIssue.includes(normalizeText('指定详情图')) ||
+        normalizedIssue.includes(normalizeText('指定图片')) ||
+        normalizedIssue.includes(normalizeText('目标图片')) ||
+        normalizedIssue.includes(normalizeText('未找到指定的目标图片')) ||
+        normalizedIssue.includes(normalizeText('图片地址')) ||
+        normalizedIssue.includes(normalizeText('看详情是有一样的图')) ||
+        normalizedContext.includes(normalizeText('批量处理详情图')) ||
+        normalizedContext.includes('detail-batch') ||
+        normalizedContext.includes('detailbatch') ||
+        normalizedContext.includes('custom-templet') ||
+        normalizedContext.includes('customtemplet');
+    const hasDetailBatchFieldSignal =
+        normalizedContext.includes('target_image') ||
+        normalizedContext.includes('targetimage') ||
+        normalizedContext.includes('origin_image') ||
+        normalizedContext.includes('originimage') ||
+        normalizedContext.includes('replace_image') ||
+        normalizedContext.includes('replaceimage') ||
+        normalizedContext.includes('change_of_images') ||
+        normalizedContext.includes('changeofimages');
+
+    if (
+        input.functionScenario === '批量修改' &&
+        hasDetailBatchSignal &&
+        hasDetailBatchFieldSignal
+    ) {
+        return [
+            '从现有代码看，这次更像是“批量处理详情图 -> 指定图片替换”链路里，没有在商品当前详情图记录中匹配到指定的目标图；它不一定代表页面上肉眼看不到同图，更常见的是当前详情图里的实际图片地址、素材记录或同步后的原图记录，和这次选择的指定图片不是同一条。',
+            '建议先在失败详情里对照“指定的详情图”和“详情图”列，重点确认当前商品现场的 origin_image 是否真的包含这张图；如果只是视觉上相同，但图片地址或素材记录不同，系统仍会判定未命中。优先从当前商品详情图里重新选择指定图片再重试；如果详情图列为空、加载异常，或页面提示素材审核中，再继续排查原详情图同步和素材状态。',
+        ];
+    }
+
+    if (hasBatchMainImageSignal && hasAuditApprovedButPendingDisplaySignal && hasMainImageDisplayDelaySignal) {
+        return [
+            '从现有代码看，这类“审核记录已经通过，但主图还没生效”的情况，更像是平台已经审核通过、但仍处于待展示或待正式生效阶段，并不一定是替换失败。',
+            '代码里有两处明显线索：一处是京东批量换主图首页直接提示“提交替换主图任务后，需要平台 3～4 个小时审核时间”；另一处是记录页会把未到展示时间的状态显示成“平台审核通过，待展示”。建议先到换主图记录里核对当前任务是不是仍显示“待展示”，以及是否设置了定时展示时间；如果是立即替换模式，先等待平台展示生效，再观察是否恢复。如超过这个时间仍没生效，再结束任务后重建，或去后台手动替换继续排查。',
+        ];
+    }
 
     if (
         (input.functionScenario === '复制商品' || input.functionScenario === '克隆商品') &&
@@ -1443,6 +3156,112 @@ function buildCodebaseDrivenConclusion(input: {
     }
 
     return null;
+}
+
+function rankCodebaseSnippets(input: {
+    snippets: GuangdadaCodebaseSnippet[];
+    issueDescription: string;
+    functionScenario: GuangdadaFunctionScenario;
+    issueCategory: GuangdadaIssueCategory;
+}) {
+    const normalizedIssue = normalizeText(input.issueDescription);
+    const hasMainImageSignal =
+        normalizedIssue.includes(normalizeText('批量换主图')) ||
+        normalizedIssue.includes(normalizeText('批量替换主图')) ||
+        normalizedIssue.includes(normalizeText('替换主图')) ||
+        normalizedIssue.includes(normalizeText('换主图')) ||
+        normalizedIssue.includes(normalizeText('主图'));
+    const hasApprovedButNotEffectiveSignal =
+        normalizedIssue.includes(normalizeText('审核通过')) ||
+        normalizedIssue.includes(normalizeText('审核记录')) ||
+        normalizedIssue.includes(normalizeText('没生效')) ||
+        normalizedIssue.includes(normalizeText('未生效'));
+
+    return [...input.snippets].sort((left, right) => {
+        const scoreDiff =
+            scoreCodebaseSnippet({
+                snippet: right,
+                functionScenario: input.functionScenario,
+                issueCategory: input.issueCategory,
+                hasMainImageSignal,
+                hasApprovedButNotEffectiveSignal,
+            }) -
+            scoreCodebaseSnippet({
+                snippet: left,
+                functionScenario: input.functionScenario,
+                issueCategory: input.issueCategory,
+                hasMainImageSignal,
+                hasApprovedButNotEffectiveSignal,
+            });
+        if (scoreDiff !== 0) {
+            return scoreDiff;
+        }
+        return formatCodebaseSnippetLabel(left).localeCompare(formatCodebaseSnippetLabel(right));
+    });
+}
+
+function scoreCodebaseSnippet(input: {
+    snippet: GuangdadaCodebaseSnippet;
+    functionScenario: GuangdadaFunctionScenario;
+    issueCategory: GuangdadaIssueCategory;
+    hasMainImageSignal: boolean;
+    hasApprovedButNotEffectiveSignal: boolean;
+}) {
+    const label = normalizeText(formatCodebaseSnippetLabel(input.snippet));
+    const content = normalizeText(input.snippet.lines.join('\n'));
+    let score = 0;
+
+    if (
+        input.functionScenario === '批量修改' &&
+        input.issueCategory === '图片、主图、海报、SKU 结构问题'
+    ) {
+        score += 15;
+    }
+
+    if (input.hasMainImageSignal) {
+        if (label.includes('mainimg')) {
+            score += 50;
+        }
+        if (label.includes('recordvue')) {
+            score += 25;
+        }
+        if (label.includes('indexvue')) {
+            score += 20;
+        }
+        if (content.includes(normalizeText('批量换主图'))) {
+            score += 18;
+        }
+        if (content.includes(normalizeText('替换主图'))) {
+            score += 18;
+        }
+    }
+
+    if (input.hasApprovedButNotEffectiveSignal) {
+        if (content.includes(normalizeText('平台审核通过，待展示'))) {
+            score += 90;
+        }
+        if (content.includes(normalizeText('到了定时时间再展示'))) {
+            score += 70;
+        }
+        if (
+            content.includes(normalizeText('需要平台 3～4 个小时审核时间')) ||
+            content.includes(normalizeText('3～4个小时审核时间'))
+        ) {
+            score += 70;
+        }
+        if (content.includes(normalizeText('创建的时候就会发起平台审核'))) {
+            score += 55;
+        }
+        if (content.includes('start_at')) {
+            score += 20;
+        }
+    }
+
+    if (label.includes('constants') || label.includes('routes')) {
+        score -= 12;
+    }
+
+    return score;
 }
 
 function matchCategoryBonus(issueCategory: string, categoryText: string) {
@@ -1467,9 +3286,9 @@ function matchFunctionScenarioBonus(
     candidateText: string,
 ) {
     const mapping: Record<GuangdadaFunctionScenario, string[]> = {
-        复制商品: ['复制商品', '一键上货', '搬家', '复制宝贝', '授权复制'],
-        克隆商品: ['克隆商品', '商品克隆', '克隆', '裂变', '裂变商品'],
-        批量修改: ['批量修改', 'excel导入', '表格导入', '改价格', '改库存', '改阶梯库存'],
+        复制商品: ['复制商品', '一键上货', '搬家', '复制宝贝', '授权复制', '克隆', '裂变'],
+        克隆商品: ['克隆商品', '商品克隆', '克隆', '裂变', '裂变商品', '复制'],
+        批量修改: ['批量修改', 'excel导入', '表格导入', '改价格', '改库存', '改阶梯库存', '批量换主图', '替换主图', '换主图'],
         '主图图标/主图打标': ['主图图标', '主图打标', '图标', '打标', '价签', '水印'],
         商品管理: ['商品管理', '同步商品', '审核记录', '回收站', '商品编辑'],
         海报投放: ['海报投放', '海报', '素材投放'],
@@ -1536,6 +3355,36 @@ function buildExactPhraseBonus(searchableText: string, candidateText: string) {
     }).length;
 
     return Math.min(0.18, hitCount * 0.06);
+}
+
+function matchFunctionNameBonus(searchableText: string, functionName: string, candidateText: string) {
+    const normalizedSearchableText = normalizeText(searchableText);
+    const normalizedFunctionName = normalizeText(functionName);
+
+    if (!normalizedSearchableText || !normalizedFunctionName || !candidateText.includes(normalizedFunctionName)) {
+        return 0;
+    }
+
+    if (
+        normalizedSearchableText.includes(normalizedFunctionName) ||
+        normalizedFunctionName.includes(normalizedSearchableText)
+    ) {
+        return 0.22;
+    }
+
+    const phraseHits = extractChinesePhrases(functionName)
+        .map((item) => normalizeText(item))
+        .filter((item) => item.length >= 2 && normalizedSearchableText.includes(item) && candidateText.includes(item))
+        .length;
+
+    if (phraseHits >= 2) {
+        return 0.18;
+    }
+    if (phraseHits >= 1) {
+        return 0.1;
+    }
+
+    return 0;
 }
 
 function matchFailureMessageBonus(
@@ -1894,7 +3743,8 @@ function collectRequiredInputGaps(input: {
 function detectPlatforms(text: string): GuangdadaPlatform[] {
     const normalized = normalizeText(text);
     const mapping = [
-        { platform: '淘宝', aliases: ['淘宝', 'taobao', 'tb'] },
+        { platform: 'tbgr', aliases: ['tbgr'] },
+        { platform: '淘宝', aliases: ['淘宝', 'taobao'] },
         { platform: '天猫', aliases: ['天猫', 'tmall'] },
         { platform: '抖音', aliases: ['抖音', '抖店', 'douyin', 'jinritemai', 'haohuo.jinritemai.com'] },
         { platform: '京东', aliases: ['京东', 'jd'] },
@@ -1912,7 +3762,13 @@ function detectPlatforms(text: string): GuangdadaPlatform[] {
         .filter((item) => item.aliases.some((alias) => normalized.includes(normalizeText(alias))))
         .map((item) => item.platform);
 
-    return Array.from(new Set(matched));
+    const uniqueMatched = Array.from(new Set(matched));
+
+    if (uniqueMatched.includes('tbgr')) {
+        return uniqueMatched.filter((item) => item !== '淘宝' && item !== '天猫');
+    }
+
+    return uniqueMatched;
 }
 
 function detectPlatformHint(text: string): GuangdadaResolvedPlatform {
@@ -1945,7 +3801,27 @@ function detectFunctionScenario(report: GuangdadaReport): GuangdadaFunctionScena
         },
         {
             name: '批量修改',
-            aliases: ['批量修改', 'excel导入', '表格导入', '导入', '改价格', '改库存', '改阶梯库存'],
+            aliases: [
+                '批量修改',
+                '批量换主图',
+                '批量替换主图',
+                '替换主图',
+                '换主图',
+                'excel导入',
+                '表格导入',
+                '导入',
+                '改价格',
+                '改库存',
+                '改阶梯库存',
+                '批量处理详情图',
+                '详情图替换',
+                '替换详情图',
+                '指定详情图',
+                '指定图片',
+                '目标图片',
+                '详情页第一张图',
+                '详情页最后一张图',
+            ],
         },
         {
             name: '商品管理',

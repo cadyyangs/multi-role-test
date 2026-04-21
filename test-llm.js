@@ -33,7 +33,7 @@ async function testLLM() {
                 Authorization: `Bearer ${OPENAI_API_KEY}`,
             },
             body: JSON.stringify({
-                model: 'qwen-plus',
+                model: 'qwen-turbo',
                 messages: [
                     { role: 'user', content: '你好，请用一句话介绍你自己' }
                 ],

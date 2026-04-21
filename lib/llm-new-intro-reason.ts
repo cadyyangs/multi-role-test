@@ -11,7 +11,7 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const OPENAI_API_BASE =
     process.env.OPENAI_API_BASE ||
     'https://dashscope.aliyuncs.com/compatible-mode/v1';
-/** 百炼文本模型名，如 qwen-plus、qwen-turbo、qwen-max */
+/** 百炼文本模型名，如 qwen-turbo、qwen-plus、qwen-max */
 const OPENAI_MODEL = process.env.OPENAI_MODEL;
 
 function resolveApiUrl(): string {
@@ -27,8 +27,8 @@ function resolveApiUrl(): string {
 }
 
 function resolveTextModel(): string {
-    // 百炼默认使用 qwen-plus
-    return OPENAI_MODEL || 'qwen-plus';
+    // 百炼默认使用 qwen-turbo，避免 qwen-plus 免费额度耗尽时直接 403
+    return OPENAI_MODEL || 'qwen-turbo';
 }
 
 function parseReasonsJson(raw: string): Array<{ id: string; introductionReason: string }> {

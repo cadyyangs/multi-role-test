@@ -27,7 +27,7 @@ function resolveApiUrl(): string {
 }
 
 function resolveTextModel(): string {
-    return OPENAI_MODEL || (OPENAI_API_BASE.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini');
+    return OPENAI_MODEL || (OPENAI_API_BASE.includes('dashscope') ? 'qwen-turbo' : 'gpt-4o-mini');
 }
 
 function buildSystemPrompt() {

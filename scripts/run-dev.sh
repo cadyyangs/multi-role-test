@@ -5,9 +5,9 @@ set -e
 cd "$(dirname "$0")/.."
 
 if [ -s "$HOME/.nvm/nvm.sh" ]; then
-  # 优先使用项目要求范围内的版本，避免 shell 默认 Node 过低或过高。
+  # OpenClaw CLI 需 Node 22.12+；优先 22，再回退 20 / 18。
   source "$HOME/.nvm/nvm.sh"
-  nvm use 18 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || true
+  nvm use 22 >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || nvm use 18 >/dev/null 2>&1 || true
 fi
 
 v=$(node -p "process.versions.node")

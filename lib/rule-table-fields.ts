@@ -3,7 +3,7 @@
  * 从知识库规则的 Markdown 内容中提取表格化展示所需字段，
  * 用于知识库列表按“平台 / 功能 / 失败报错 / 失败原因 / 贴图 / 解决方式 / 备注”维度展示与筛选。
  */
-import { extractImageUrls } from '@/lib/rule-import';
+import { extractImageUrls, normalizeSourceUpdatedAtValue } from '@/lib/rule-import';
 import { normalizeRuleTypeTab } from '@/lib/rule-type-tabs';
 
 type RuleLike = {
@@ -30,6 +30,7 @@ export type RuleTableFields = {
     imageUrls: string[];
     solution: string;
     remark: string;
+    sourceUpdatedAt: string;
 };
 
 export type RuleTableStorageFields = {
@@ -50,24 +51,33 @@ export type RuleTableStorageFields = {
 
 const TYPE_CANDIDATES = ['工作表', '类型', '分类'];
 const FUNCTION_CANDIDATES = ['功能', '功能点'];
-const FAILURE_MESSAGE_CANDIDATES = ['失败报错', '问题表现', '报错', '失败提示'];
-const PROBLEM_FORM_CANDIDATES = ['问题表现形式'];
-const AFFECTED_INFO_CANDIDATES = ['被影响信息'];
-const PROBLEM_DESCRIPTION_CANDIDATES = ['问题描述'];
+const FAILURE_MESSAGE_CANDIDATES = ['失败报错', '报错信息', '常见问题', '问题表现', '报错', '失败提示'];
+const PROBLEM_FORM_CANDIDATES = ['问题表现形式', '问题状态'];
+const AFFECTED_INFO_CANDIDATES = ['被影响信息', '淘宝工单编号', '淘宝工单号'];
+const PROBLEM_DESCRIPTION_CANDIDATES = ['问题描述', '补充信息', '补充说明'];
 const PROBLEM_IMAGE_CANDIDATES = ['问题贴图'];
 const KNOWLEDGE_TYPE_CANDIDATES = ['知识点类型'];
-const FAILURE_REASON_CANDIDATES = ['失败原因', '原因'];
-const CAUSE_CANDIDATES = ['原因', '失败原因'];
+const FAILURE_REASON_CANDIDATES = ['失败原因', '问题原因', '原因'];
+const CAUSE_CANDIDATES = ['问题原因', '原因', '失败原因'];
 const SOLUTION_CANDIDATES = ['解决方式', '解决方案', '处理方式'];
-const REMARK_CANDIDATES = ['备注', '说明', '适用场景'];
+const REMARK_CANDIDATES = ['相关Jira/工单', '相关JIRA/工单', '相关jira/工单', 'Jira/工单', '备注', '说明', '适用场景'];
+const SOURCE_UPDATED_AT_CANDIDATES = ['更新时间'];
 
 type ParsedMarkdownField = {
     text: string;
     images: string[];
 };
 
+function stripFieldDecoration(value: string): string {
+    return value
+        .trim()
+        .replace(/^[*\s]+/, '')
+        .replace(/[*\s]+$/, '')
+        .replace(/\u00a0/g, ' ');
+}
+
 function normalizeParsedFieldKey(key: string): string {
-    const trimmedKey = key.trim();
+    const trimmedKey = stripFieldDecoration(key);
 
     if (trimmedKey.startsWith('问题贴图')) {
         return '问题贴图';
@@ -108,7 +118,7 @@ function parseMarkdownFieldMap(content: string): Record<string, ParsedMarkdownFi
     };
 
     for (const line of lines) {
-        const fieldMatch = line.match(/^\s*-\s*\*\*([^*]+)\*\*：(.*)$/);
+        const fieldMatch = line.match(/^\s*-\s*\*+\s*(.*?)\s*\*+[:：](.*)$/);
         if (fieldMatch) {
             flushCurrentField();
             currentKey = normalizeParsedFieldKey(fieldMatch[1]);
@@ -158,13 +168,18 @@ export function extractRuleTableFields(rule: RuleLike): RuleTableFields {
         Object.entries(parsedFieldMap).map(([key, value]) => [key, value.text])
     ) as Record<string, string>;
     const rawType = pickFirstValue(textFieldMap, TYPE_CANDIDATES, rule.ruleType);
+    const normalizedType = normalizeRuleTypeTab(rawType) || rawType;
+    const isTbgrTab = normalizedType === 'tbgr属性报错' || normalizedType === 'tbgr活动报名';
     const problemImageUrls = Array.from(
         new Set(PROBLEM_IMAGE_CANDIDATES.flatMap((key) => parsedFieldMap[key]?.images || []))
     );
     const imageUrls = Array.from(new Set((parsedFieldMap['贴图']?.images || []).concat(extractImageUrls(rule.content))));
+    const sourceUpdatedAt = normalizeSourceUpdatedAtValue(
+        pickFirstValue(textFieldMap, SOURCE_UPDATED_AT_CANDIDATES, isTbgrTab ? rule.scenarios || '' : '')
+    );
 
     return {
-        type: normalizeRuleTypeTab(rawType) || rawType,
+        type: normalizedType,
         platform: pickFirstValue(textFieldMap, ['平台'], rule.platform || '未分类'),
         functionName: pickFirstValue(textFieldMap, FUNCTION_CANDIDATES),
         failureMessage: pickFirstValue(textFieldMap, FAILURE_MESSAGE_CANDIDATES),
@@ -177,15 +192,17 @@ export function extractRuleTableFields(rule: RuleLike): RuleTableFields {
         failureReason: pickFirstValue(textFieldMap, FAILURE_REASON_CANDIDATES),
         imageUrls,
         solution: pickFirstValue(textFieldMap, SOLUTION_CANDIDATES),
-        remark: pickFirstValue(textFieldMap, REMARK_CANDIDATES, rule.scenarios || ''),
+        remark: pickFirstValue(textFieldMap, REMARK_CANDIDATES, isTbgrTab ? '' : rule.scenarios || ''),
+        sourceUpdatedAt,
     };
 }
 
 export function buildRuleTableStorageFields(rule: RuleLike): RuleTableStorageFields {
     const fields = extractRuleTableFields(rule);
+    const normalizedTabType = normalizeRuleTypeTab(fields.type) || normalizeRuleTypeTab(rule.ruleType);
 
     return {
-        tabType: fields.type || rule.ruleType || '失败报错',
+        tabType: normalizedTabType || fields.type || rule.ruleType || '多平台失败报错',
         functionName: fields.functionName,
         failureMessage: fields.failureMessage,
         affectedInfo: fields.affectedInfo,

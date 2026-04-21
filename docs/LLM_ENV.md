@@ -9,11 +9,25 @@ OPENAI_API_KEY=你的百炼 API Key
 OPENAI_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
 ```
 
-无需额外配置，程序会自动使用千问模型（文本：qwen-plus，图片：qwen-vl-plus）。可选自定义：
+无需额外配置，程序会自动使用千问模型（文本：qwen-turbo，图片：qwen-vl-plus）。可选自定义：
 
 ```bash
-OPENAI_MODEL=qwen-plus        # 默认
+OPENAI_MODEL=qwen-turbo       # 默认
 OPENAI_VISION_MODEL=qwen-vl-plus  # 默认
+```
+
+## 报错：AllocationQuota.FreeTierOnly / free tier exhausted
+
+如果百炼返回类似下面的报错：
+
+```text
+The free tier of the model has been exhausted
+```
+
+说明当前模型的免费额度已耗尽。项目默认已切到 `qwen-turbo` 以规避 `qwen-plus` 当前的免费额度限制；如果你仍想继续使用 `qwen-plus`，需要到百炼控制台关闭“仅免费额度”模式，或改成其他可用文本模型，例如：
+
+```bash
+OPENAI_MODEL=qwen-max
 ```
 
 ---
@@ -61,3 +75,27 @@ OPENAI_API_BASE=https://api.deepseek.com   # 或其他兼容服务
 ```
 
 需注意模型名是否一致，必要时需在代码中调整 `model` 参数。
+
+---
+
+## 飞牛 OpenClaw / 京东云 GLM（OpenAI 兼容）
+
+飞牛侧 OpenClaw 若接入 **京东云 Coding** 提供的 OpenAI 兼容接口，典型配置为：
+
+| 项 | 值 |
+|----|-----|
+| Base URL（`baseURL`） | `https://modelservice.jdcloud.com/coding/openai/v1` |
+| 模型 ID | `GLM-5` |
+
+若你希望 **本仓库**（测试用例生成、质量分析等走 `OPENAI_API_*` 的功能）也使用同一网关，可在 `.env.local` 中设置：
+
+```bash
+OPENAI_API_BASE=https://modelservice.jdcloud.com/coding/openai/v1
+OPENAI_API_KEY=你的京东云 pk- 密钥（勿提交到 Git）
+OPENAI_MODEL=GLM-5
+```
+
+说明：
+
+- 密钥与模型仅在 **飞牛 NAS 上的 OpenClaw** 配置里填写即可时，quality-hub 不必改上述变量；只有需要本机/本仓库直连京东模型时才配。
+- 密钥若曾在聊天或仓库中泄露，请在京东云侧轮换。

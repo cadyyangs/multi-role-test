@@ -6,8 +6,11 @@
  * 用法与旧 CLI 一致（由 orchestrate.js 中 openclawRun 拼出）：
  *   node scripts/openclaw-invoke-role.js <roleName> --input <path> --output <path> [其它参数]
  *
- * 策略：先尝试 `npx openclaw run`（旧版 CLI）；失败且疑似无 run 子命令时，再尝试
- * `npx openclaw agent --local`（需本机已配置模型与 Gateway/embedded，效果因环境而异）。
+ * 若配置了 GUANGDADA_OPENCLAW_REMOTE_CHAT_URL（或 REMOTE_URL+PATH），则走远程 HTTP，
+ * 与逛答答/钉钉 OpenClaw 一致，不执行本机 npx openclaw。
+ *
+ * 未配置远程时：先尝试 `npx openclaw run`（旧版 CLI）；失败且疑似无 run 子命令时，再尝试
+ * `npx openclaw agent --local`。若 GUANGDADA_OPENCLAW_DISABLE_LOCAL_CLI=1 且无远程，直接失败。
  *
  * 在 quality-hub 的 .env.local 中设置（示例）：
  *   OPENCLAW_RUN_CMD=node /绝对路径/quality-hub/scripts/openclaw-invoke-role.js
@@ -17,6 +20,8 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const openclawInvokeCliPath = path.join(__dirname, '../lib/openclaw-invoke-cli.js');
+
 const argv = process.argv.slice(2);
 
 if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
@@ -24,9 +29,10 @@ if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
 用法: node openclaw-invoke-role.js <roleName> [--input PATH] [--output PATH] ...
 
 环境变量:
-  OPENCLAW_INVOKE_SKIP_LEGACY=1     跳过「npx openclaw run」，直接使用 agent --local
-  OPENCLAW_AGENT_TIMEOUT_SEC=600      agent 超时（秒），默认 600
-  OPENCLAW_INVOKE_AGENT_ID=main       openclaw agent 使用的 agent id（默认 main，见 openclaw agents list）
+  GUANGDADA_OPENCLAW_REMOTE_*       与 lib/openclaw-invoke-cli 一致；配置远程后本脚本也不跑本机 npx
+  OPENCLAW_INVOKE_SKIP_LEGACY=1     未配置远程时：跳过「npx openclaw run」，直接使用 agent --local
+  OPENCLAW_AGENT_TIMEOUT_SEC=600      超时（秒）；未设时可用 GUANGDADA_OPENCLAW_TIMEOUT_SEC，默认 600
+  OPENCLAW_INVOKE_AGENT_ID=main       agent id；未设时可用 GUANGDADA_OPENCLAW_AGENT_ID
   OPENCLAW_INVOKE_JSON_TO_OUTPUT=0    禁止把 agent --json 的正文落盘到 --output（默认会尝试）
 
 说明: 与 ~/.openclaw/workspace/multi-role-test/scripts/orchestrate.js 中 OPENCLAW_RUN_CMD 配合使用。
@@ -160,6 +166,42 @@ function extractTextFromAgentJsonStdout(stdoutStr) {
 /**
  * 若 agent 未写盘但 JSON 里带有正文，则写入 --output（目录型输出不自动写）
  */
+/**
+ * 与 orchestrate 约定的 agent 提示（本机 / 远程共用）
+ */
+function buildOrchestrateMessage(parsed, extraArgv) {
+    const cwd = process.cwd();
+    const absIn = parsed.input ? path.resolve(parsed.input) : '';
+    const absOut = parsed.output ? path.resolve(cwd, parsed.output) : '';
+    return [
+        `【multi-role-test 编排】请扮演 OpenClaw 管线角色：${parsed.role}`,
+        `工作目录 cwd（必须在此路径下写文件）：${cwd}`,
+        absIn ? `必须读取输入文件：${absIn}` : '',
+        absOut ? `必须将完整结果写入此路径（新建或覆盖）：${absOut}` : '',
+        '仅回复文字不算完成；必须在上述路径产生实际文件内容。',
+        `命令行参数：${[parsed.role, ...extraArgv].join(' ')}`,
+    ]
+        .filter(Boolean)
+        .join('\n');
+}
+
+function resolveOrchestrateTimeoutSec() {
+    if (Number(process.env.OPENCLAW_AGENT_TIMEOUT_SEC) > 0) {
+        return Number(process.env.OPENCLAW_AGENT_TIMEOUT_SEC);
+    }
+    if (Number(process.env.GUANGDADA_OPENCLAW_TIMEOUT_SEC) > 0) {
+        return Number(process.env.GUANGDADA_OPENCLAW_TIMEOUT_SEC);
+    }
+    return 600;
+}
+
+function resolveOrchestrateAgentId() {
+    const a =
+        String(process.env.OPENCLAW_INVOKE_AGENT_ID || '').trim() ||
+        String(process.env.GUANGDADA_OPENCLAW_AGENT_ID || '').trim();
+    return a || 'main';
+}
+
 function tryPersistAgentJsonToOutputFile(parsed, agentStdout) {
     if (!parsed.output || /[/\\]$/.test(parsed.output) || parsed.output.endsWith('/')) {
         return false;
@@ -184,26 +226,10 @@ function tryPersistAgentJsonToOutputFile(parsed, agentStdout) {
     return true;
 }
 
-function runAgentLocal(parsed) {
-    const timeoutSec = String(
-        Number(process.env.OPENCLAW_AGENT_TIMEOUT_SEC) > 0
-            ? Number(process.env.OPENCLAW_AGENT_TIMEOUT_SEC)
-            : 600,
-    );
-    const agentId = (process.env.OPENCLAW_INVOKE_AGENT_ID || 'main').trim() || 'main';
-    const cwd = process.cwd();
-    const absIn = parsed.input ? path.resolve(parsed.input) : '';
-    const absOut = parsed.output ? path.resolve(cwd, parsed.output) : '';
-    const message = [
-        `【multi-role-test 编排】请扮演 OpenClaw 管线角色：${roleName}`,
-        `工作目录 cwd（必须在此路径下写文件）：${cwd}`,
-        absIn ? `必须读取输入文件：${absIn}` : '',
-        absOut ? `必须将完整结果写入此路径（新建或覆盖）：${absOut}` : '',
-        '仅回复文字不算完成；必须在上述路径产生实际文件内容。',
-        `命令行参数：${[roleName, ...extra].join(' ')}`,
-    ]
-        .filter(Boolean)
-        .join('\n');
+function runAgentLocal(parsed, extraArgv) {
+    const timeoutSec = String(resolveOrchestrateTimeoutSec());
+    const agentId = resolveOrchestrateAgentId();
+    const message = buildOrchestrateMessage(parsed, extraArgv);
 
     const r = spawnSync(
         process.platform === 'win32' ? 'npx.cmd' : 'npx',
@@ -235,37 +261,102 @@ function runAgentLocal(parsed) {
     return r.status ?? 1;
 }
 
-const parsedArgs = parseRoleArgs(roleName, extra);
+/**
+ * 远程 OpenClaw（与 invokeOpenClawAgent 一致）；将回复写入 --output（文件）并打印兼容 JSON 到 stdout
+ */
+async function runAgentRemote(parsed, extraArgv) {
+    const { invokeOpenClawAgent, getOpenClawRemoteChatUrl } = require(openclawInvokeCliPath);
+    if (!getOpenClawRemoteChatUrl()) {
+        throw new Error('远程 OpenClaw 未配置');
+    }
+    const timeoutSec = resolveOrchestrateTimeoutSec();
+    const agentId = resolveOrchestrateAgentId();
+    const message = buildOrchestrateMessage(parsed, extraArgv);
 
-let skipLegacy = process.env.OPENCLAW_INVOKE_SKIP_LEGACY === '1';
+    const result = await invokeOpenClawAgent({
+        message,
+        timeoutSec,
+        agentId,
+    });
 
-if (!skipLegacy) {
-    const first = runLegacyOpenclawRun();
-    if (first.status === 0) {
-        process.stdout.write(first.stdout);
-        const v = validateOutputWritten(parsedArgs);
-        if (!v.ok) {
-            console.error(`\n[openclaw-invoke-role] ${v.msg}\n`);
+    const stdoutSynthetic = JSON.stringify({
+        payloads: [{ text: result.text }],
+        finalAssistantVisibleText: result.text,
+    });
+    process.stdout.write(`${stdoutSynthetic}\n`);
+    tryPersistAgentJsonToOutputFile(parsed, stdoutSynthetic);
+
+    if (parsed.output && !/[/\\]$/.test(parsed.output) && !parsed.output.endsWith('/')) {
+        const cwd = process.cwd();
+        const absOut = path.isAbsolute(parsed.output)
+            ? parsed.output
+            : path.resolve(cwd, parsed.output);
+        if (!fs.existsSync(absOut) || fs.statSync(absOut).size === 0) {
+            fs.mkdirSync(path.dirname(absOut), { recursive: true });
+            fs.writeFileSync(absOut, `${result.text.trim()}\n`, 'utf8');
+            console.error(`[openclaw-invoke-role] 远程 OpenClaw 回复已写入 ${absOut}\n`);
+        }
+    }
+}
+
+async function main() {
+    const parsedArgs = parseRoleArgs(roleName, extra);
+    const { getOpenClawRemoteChatUrl } = require(openclawInvokeCliPath);
+
+    if (getOpenClawRemoteChatUrl()) {
+        await runAgentRemote(parsedArgs, extra);
+        const vAfter = validateOutputWritten(parsedArgs);
+        if (!vAfter.ok) {
+            console.error(`\n[openclaw-invoke-role] ${vAfter.msg}\n`);
             process.exit(1);
         }
         process.exit(0);
     }
-    process.stderr.write(first.stderr);
-    process.stdout.write(first.stdout);
 
-    if (!looksLikeNoRunCommand(first.stderr, first.stdout)) {
-        process.exit(first.status === null ? 1 : first.status);
+    if (process.env.GUANGDADA_OPENCLAW_DISABLE_LOCAL_CLI === '1') {
+        console.error(
+            '[openclaw-invoke-role] 未配置远程 OpenClaw（GUANGDADA_OPENCLAW_REMOTE_CHAT_URL 等）且已禁止本机 CLI（GUANGDADA_OPENCLAW_DISABLE_LOCAL_CLI=1）。',
+        );
+        process.exit(1);
     }
-    console.error('\n[openclaw-invoke-role] 检测到 CLI 无 openclaw run，改用 openclaw agent --local …\n');
+
+    let skipLegacy = process.env.OPENCLAW_INVOKE_SKIP_LEGACY === '1';
+
+    if (!skipLegacy) {
+        const first = runLegacyOpenclawRun();
+        if (first.status === 0) {
+            process.stdout.write(first.stdout);
+            const v = validateOutputWritten(parsedArgs);
+            if (!v.ok) {
+                console.error(`\n[openclaw-invoke-role] ${v.msg}\n`);
+                process.exit(1);
+            }
+            process.exit(0);
+        }
+        process.stderr.write(first.stderr);
+        process.stdout.write(first.stdout);
+
+        if (!looksLikeNoRunCommand(first.stderr, first.stdout)) {
+            process.exit(first.status === null ? 1 : first.status);
+        }
+        console.error(
+            '\n[openclaw-invoke-role] 检测到 CLI 无 openclaw run，改用 openclaw agent --local …\n',
+        );
+    }
+
+    const code = runAgentLocal(parsedArgs, extra);
+    if (code !== 0) {
+        process.exit(code || 1);
+    }
+    const vAfter = validateOutputWritten(parsedArgs);
+    if (!vAfter.ok) {
+        console.error(`\n[openclaw-invoke-role] ${vAfter.msg}\n`);
+        process.exit(1);
+    }
+    process.exit(0);
 }
 
-const code = runAgentLocal(parsedArgs);
-if (code !== 0) {
-    process.exit(code || 1);
-}
-const vAfter = validateOutputWritten(parsedArgs);
-if (!vAfter.ok) {
-    console.error(`\n[openclaw-invoke-role] ${vAfter.msg}\n`);
+main().catch((err) => {
+    console.error(err);
     process.exit(1);
-}
-process.exit(0);
+});

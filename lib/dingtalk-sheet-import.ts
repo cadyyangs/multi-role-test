@@ -8,13 +8,18 @@ import * as os from 'os';
 import * as path from 'path';
 import * as XLSX from 'xlsx';
 import { createImportedRuleDraft, type ImportedRuleDraft } from '@/lib/rule-import';
-import { normalizeRuleTypeTab } from '@/lib/rule-type-tabs';
+import { type RuleTypeTab, normalizeRuleTypeTab } from '@/lib/rule-type-tabs';
 import type { Page, Frame } from 'playwright';
 
 const DEFAULT_TIMEOUT_MS = 120000;
 
 type DownloadedSheetResult = {
     drafts: ImportedRuleDraft[];
+    workbookSheetNames: string[];
+};
+
+export type DownloadedWorkbookResult = {
+    buffer: Buffer;
     workbookSheetNames: string[];
 };
 
@@ -114,13 +119,13 @@ async function openExportMenu(page: Page, frame: Frame) {
     }
 }
 
-function workbookToDrafts(buffer: Buffer, sourceUrl: string): DownloadedSheetResult {
+function workbookToDrafts(buffer: Buffer, sourceUrl: string, targetTab?: RuleTypeTab): DownloadedSheetResult {
     const workbook = XLSX.read(buffer, { type: 'buffer', bookFiles: true });
     const drafts: ImportedRuleDraft[] = [];
 
     workbook.SheetNames.forEach((sheetName, sheetIndex) => {
         const matchedType = normalizeRuleTypeTab(sheetName);
-        if (!matchedType) {
+        if (!matchedType || (targetTab && matchedType !== targetTab)) {
             return;
         }
 
@@ -360,10 +365,10 @@ function extractSheetImageMap(workbook: XLSX.WorkBook, sheetIndex: number): Map<
     return result;
 }
 
-export async function importDingTalkSheetFromUrl(params: {
+export async function downloadDingTalkSheetWorkbookFromUrl(params: {
     url: string;
     cookie: string;
-}): Promise<DownloadedSheetResult> {
+}): Promise<DownloadedWorkbookResult> {
     const { url, cookie } = params;
     const { chromium } = await import('playwright');
 
@@ -413,7 +418,11 @@ export async function importDingTalkSheetFromUrl(params: {
         await download.saveAs(tempFilePath);
 
         const buffer = await fs.readFile(tempFilePath);
-        return workbookToDrafts(buffer, url);
+        const workbook = XLSX.read(buffer, { type: 'buffer', bookFiles: true });
+        return {
+            buffer,
+            workbookSheetNames: workbook.SheetNames,
+        };
     } finally {
         if (tempFilePath) {
             await fs.unlink(tempFilePath).catch(() => undefined);
@@ -421,4 +430,14 @@ export async function importDingTalkSheetFromUrl(params: {
         await context.close().catch(() => undefined);
         await browser.close().catch(() => undefined);
     }
+}
+
+export async function importDingTalkSheetFromUrl(params: {
+    url: string;
+    cookie: string;
+    targetTab?: RuleTypeTab;
+}): Promise<DownloadedSheetResult> {
+    const { url, cookie, targetTab } = params;
+    const downloaded = await downloadDingTalkSheetWorkbookFromUrl({ url, cookie });
+    return workbookToDrafts(downloaded.buffer, url, targetTab);
 }

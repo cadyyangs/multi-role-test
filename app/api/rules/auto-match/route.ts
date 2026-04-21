@@ -45,7 +45,7 @@ function resolveTextModel() {
     if (OPENAI_MODEL) {
         return OPENAI_MODEL;
     }
-    return OPENAI_API_BASE.includes('dashscope') ? 'qwen-plus' : 'gpt-4o-mini';
+    return OPENAI_API_BASE.includes('dashscope') ? 'qwen-turbo' : 'gpt-4o-mini';
 }
 
 function extractJsonObject(raw: string) {
