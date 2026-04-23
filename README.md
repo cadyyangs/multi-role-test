@@ -1,8 +1,14 @@
 # quality-hub（QA 工作室）
 
-面向「AI 驱动质量保障」的**质量工作台**：在 Next.js 单体应用中沉淀规则与用例、驱动 Playwright 自动化回归，并以**质量契约**为主线串联验证结论、缺陷草稿、PingCode 同步与发版决策。
+面向「AI 驱动质量保障」的 **QA 工作台**：围绕质量契约、AI 用例、自动化回归、PingCode 缺陷闭环、钉钉问题分析与 OpenClaw 联动，提供一套可落地的研发质量协同工作流。
 
 **技术栈**：Next.js 14（App Router）、React 18、TypeScript、Tailwind CSS、Prisma、SQLite、Playwright、Chart.js。
+
+当前仓库主要聚焦三条业务主线：
+
+- **质量契约闭环**：从需求生成契约草稿，到执行结果审查、缺陷草稿、PingCode 同步和发版决策。
+- **AI-test 自动化回归**：管理 AI 用例、触发测试任务、沉淀测试结果与趋势数据，并支持多角色 / OpenClaw 联动。
+- **逛答答智能排查**：承接钉钉问题分析、知识命中、OpenClaw 深度排查，以及登记问题 / 转需求的 PingCode 提单预处理。
 
 ---
 
@@ -228,18 +234,28 @@ npm run dev:local
 
 ## 仓库目录
 
-| 路径 | 说明 |
-| --- | --- |
-| `app/` | 页面与 App Router |
-| `app/api/` | Route Handlers |
-| `components/` | 通用组件（含本机 Playwright Token 面板等） |
-| `lib/` | 业务逻辑、执行器、PingCode/钉钉/Playwright 等集成 |
-| `prisma/` | Schema 与 SQLite 库文件 |
-| `generated/prisma` | Prisma Client 生成输出（勿手改） |
-| `scripts/` | `run-dev.sh`、钉钉 Stream、Confluence、`openclaw-invoke-role.js` 等 |
-| `deploy/` | 部署参考 |
-| `docs/` | 专题文档 |
-| `tools_result/` | 本地产出用例/报告等（按需纳入版本库） |
+### 应用层
+
+- `app/`：Next.js App Router 页面入口，包含首页、质量契约、验证报告、发版决策、AI 用例、AI-test、质量分析、知识库、逛答答等业务页面。
+- `app/api/`：后端 Route Handlers，按能力大致分为几类：
+  - `quality-contracts`、`quality-contract-executions`：质量契约与执行闭环。
+  - `test-runs`、`test-results`、`test-stats`、`test-cases`：AI-test 任务、结果和用例能力。
+  - `guangdada`、`openclaw`、`pingcode`：逛答答分析、OpenClaw 转发/调用、PingCode 集成。
+  - `rules`、`problem-scenarios`、`confluence`、`upload`：知识库、场景管理、Confluence 读取与附件上传。
+- `components/`：通用 UI 组件与页面复用模块，包含测试运行、鉴权录入等前端能力。
+
+### 领域与集成层
+
+- `lib/`：核心业务实现，集中放置质量契约执行器、测试运行编排、PingCode 封装、钉钉机器人处理、逛答答分析逻辑、OpenClaw CLI / 远端调用适配等。
+- `prisma/`：Prisma Schema 与本地 SQLite 数据文件。
+- `generated/prisma`：Prisma Client 生成结果，勿手改。
+
+### 运行与运维层
+
+- `scripts/`：本地开发、钉钉 Stream、Confluence、PingCode / OpenClaw 探测与联调脚本。
+- `deploy/`：服务部署参考，包括 `pm2`、Nginx 等配置示例。
+- `docs/`：部署、环境变量、自动化回归等专题文档。
+- `tools_result/`：本地产出的用例、报告和分析结果。
 
 ## 定位与后续方向
 
