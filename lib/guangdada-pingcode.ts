@@ -320,6 +320,8 @@ function buildPayload(input: {
         product_id: input.productId,
         type_id: input.typeId,
         submitter: input.submitterId,
+        creator: input.submitterId, // 默认按提交人填写
+        updater: input.submitterId, // 默认按提交人填写
         assignee: input.assigneeId,
         participants: input.participantIds,
         description: toHtmlDescription(input.description),
@@ -380,11 +382,11 @@ function toHtmlDescription(text: string) {
         .map((line) => {
             if (isImageUrl(line)) {
                 const escapedUrl = escapeHtmlAttribute(line);
-                return `<p><a href="${escapedUrl}" target="_blank" rel="noopener noreferrer">${escapedUrl}</a></p><p><img src="${escapedUrl}" alt="问题截图" style="max-width: 100%; height: auto;" /></p>`;
+                return `<p><img src="${escapedUrl}" alt="问题截图" style="max-width: 100%; height: auto;" /></p>`;
             }
             return `<p>${escapeHtml(line)}</p>`;
         })
-        .join('');
+        .join('\n');
 }
 
 function escapeHtml(text: string) {

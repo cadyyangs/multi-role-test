@@ -226,6 +226,14 @@ function buildPingCodeTitle(input: GuangdadaPingCodeDraftTemplateInput) {
         }
     }
 
+    // 优先从【问题情况】字段提取标题（登记问题场景）
+    if (input.registerMode === 'issue' && input.issueDescription) {
+        const issueDescTitle = formatPingCodeTitleFromIssueDescription(input.issueDescription);
+        if (issueDescTitle) {
+            return issueDescTitle.slice(0, 80);
+        }
+    }
+
     const source = firstNonEmpty([
         extractTitleCandidate(input.rawText),
         extractTitleCandidate(input.issueDescription),
@@ -233,6 +241,19 @@ function buildPingCodeTitle(input: GuangdadaPingCodeDraftTemplateInput) {
 
     const fallback = input.registerMode === 'requirement' ? '需求待确认' : '问题待确认';
     return (source || fallback).slice(0, 80);
+}
+
+function formatPingCodeTitleFromIssueDescription(value: string) {
+    const cleaned = String(value || '')
+        .replace(/@\S+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned) {
+        return '';
+    }
+    // 取第一句话作为标题
+    const sentence = cleaned.split(/[。！？!?；；]/)[0]?.trim() || cleaned;
+    return sentence || cleaned;
 }
 
 function formatPingCodeTitleFromRequirementDetail(value: string) {
