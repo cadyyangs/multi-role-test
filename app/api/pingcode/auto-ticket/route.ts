@@ -74,7 +74,8 @@ export async function POST(request: Request) {
         });
 
         // 构建简化响应
-        const ticketData = result.data?.data?.value;
+        const resultData = result.data as any;
+        const ticketData = resultData?.data?.value;
         const isCreated = result.status === 'success' && ticketData;
 
         return NextResponse.json({

@@ -215,6 +215,23 @@ export function buildGuangdadaPingCodeDraftTemplate(
 }
 
 function buildPingCodeTitle(input: GuangdadaPingCodeDraftTemplateInput) {
+    // 1. 提取功能前缀
+    let prefix = '';
+    const funcMatch = input.rawText.match(/\*?【功能】\s*[:：]\s*(.+?)\n/);
+    if (funcMatch?.[1]) {
+        prefix = `【${funcMatch[1].trim()}】`;
+    }
+
+    // 2. 尝试从解析出的 issueDescription 提取（排除包含多行元数据的“大杂烩”文本）
+    const isDump = input.issueDescription && (input.issueDescription.split('\n').length > 2 || input.issueDescription.length > 60);
+    if (input.issueDescription && !isDump) {
+        const issueDescTitle = formatPingCodeTitleFromIssueDescription(input.issueDescription);
+        if (issueDescTitle) {
+            return prefix ? `${prefix}${issueDescTitle.slice(0, 80)}` : issueDescTitle.slice(0, 80);
+        }
+    }
+
+    // 3. 需求单优先从【需求详情】提取
     if (input.registerMode === 'requirement') {
         const fromRequirementDetail = firstNonEmpty([
             formatPingCodeTitleFromRequirementDetail(input.requirementDetail),
@@ -222,25 +239,42 @@ function buildPingCodeTitle(input: GuangdadaPingCodeDraftTemplateInput) {
             extractRequirementDetailLineTitle(input.issueDescription),
         ]);
         if (fromRequirementDetail) {
-            return fromRequirementDetail.slice(0, 80);
+            return prefix ? `${prefix}${fromRequirementDetail.slice(0, 80)}` : fromRequirementDetail.slice(0, 80);
         }
     }
 
-    // 优先从【问题情况】字段提取标题（登记问题场景）
-    if (input.registerMode === 'issue' && input.issueDescription) {
-        const issueDescTitle = formatPingCodeTitleFromIssueDescription(input.issueDescription);
-        if (issueDescTitle) {
-            return issueDescTitle.slice(0, 80);
+    // 4. 兜底：从原文中提取包含“问题情况/反馈/描述/现象”的行
+    const lines = normalizePingCodeText(input.rawText).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    for (const line of lines) {
+        if (/问题(情况|描述|反馈|现象)[:：]/.test(line)) {
+            const content = line.replace(/^.*?问题(情况|描述|反馈|现象)\s*[:：]\s*/, '');
+            if (content) {
+                const summary = content.split(/[。！？!?；；]/)[0]?.trim() || content;
+                return prefix ? `${prefix}${summary.slice(0, 80)}` : summary.slice(0, 80);
+            }
+        }
+    }
+    // 如果包含“反馈”、“异常”、“报错”等关键信息的长句，作为备选
+    for (const line of lines) {
+        if (line.length > 10 && /(反馈|异常|报错|问题|无法|失败)/.test(line)) {
+            let content = line.replace(/^.*?[:：]\s*/, '');
+            content = content.replace(/^\*?【[^】]+】\s*/, ''); // 移除 *【xxx】 标签
+            content = content.replace(/^(用户反馈|问题)[：:，,]?\s*/, '');
+            if (content.length > 5) {
+                const summary = content.split(/[。！？!?；；]/)[0]?.trim() || content;
+                return prefix ? `${prefix}${summary.slice(0, 80)}` : summary.slice(0, 80);
+            }
         }
     }
 
+    // 5. 最终兜底
     const source = firstNonEmpty([
         extractTitleCandidate(input.rawText),
         extractTitleCandidate(input.issueDescription),
     ]);
-
     const fallback = input.registerMode === 'requirement' ? '需求待确认' : '问题待确认';
-    return (source || fallback).slice(0, 80);
+    const baseTitle = (source || fallback).slice(0, 80);
+    return prefix ? `${prefix}${baseTitle}` : baseTitle;
 }
 
 function formatPingCodeTitleFromIssueDescription(value: string) {

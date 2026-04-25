@@ -300,7 +300,7 @@ const FIELD_LABELS = {
     orderNo: ['订单号'],
     issueDescription: ['问题情况', '问题描述', '现象描述'],
     requirementDetail: ['需求详情'],
-    platformApplication: ['平台/应用', '平台应用'],
+    platformApplication: ['平台/应用', '平台应用', '平台'],
     screenshot: ['问题截图', '截图', '图片'],
 };
 
