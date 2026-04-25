@@ -76,12 +76,8 @@ export function resolvePingCodeSubmitterUid(input: {
 
     const nick = String(input.senderNick || '').trim();
     if (nick && map.byNick?.[nick]) {
-        const allowed = input.allowedNickForByNickMap;
-        if (allowed && allowed.size > 0 && !allowed.has(nick)) {
-            // 花名不在欢乐逛 Ship 模板成员列表中时不使用 byNick，避免外部花名误映射
-        } else {
-            return map.byNick[nick];
-        }
+        // 环境变量中已显式配置的花名映射，直接生效（不依赖模板 allowlist）
+        return map.byNick[nick];
     }
 
     return String(input.fallbackUid || '').trim();
