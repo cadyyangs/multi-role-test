@@ -83,6 +83,16 @@ function handleIncomingRobotCallback(event, client) {
         return;
     }
 
+    // 钉钉 Stream 的 sessionWebhook 和 conversationId 通常在 headers 中，显式注入 payload 供回复使用
+    if (event?.headers) {
+        if (!payload.sessionWebhook && event.headers.sessionWebhook) {
+            payload.sessionWebhook = event.headers.sessionWebhook;
+        }
+        if (!payload.conversationId && event.headers.conversationId) {
+            payload.conversationId = event.headers.conversationId;
+        }
+    }
+
     log('消息发送人标识', {
         conversationId: payload?.conversationId,
         msgId: payload?.msgId,

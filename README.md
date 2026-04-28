@@ -194,6 +194,8 @@ npm run dev:local
 
 ## 环境变量
 
+项目已从“写死 Cookie/Token"升级为“环境变量配置”。所有脚本（含诊断/报表脚本）**不再包含任何硬编码的敏感凭证**。
+
 复制 `.env.example` 为 `.env.local` 并按需填写。**完整说明与示例以 `.env.example` 为准**，主要包括：
 
 - **LLM**：`OPENAI_API_KEY`、`OPENAI_API_BASE`、`OPENAI_MODEL`（契约生成、用例生成、质量分析等）
@@ -202,6 +204,22 @@ npm run dev:local
 - **Playwright**：`PLAYWRIGHT_PROXY`、`PLAYWRIGHT_HEADED`、各平台站点与 `PLAYWRIGHT_AUTH_TOKEN*` 等
 - **OpenClaw / 逛答答深度分析**：`GUANGDADA_OPENCLAW_CMD`、`GUANGDADA_OPENCLAW_AGENT_ID`、`OPENCLAW_RUN_CMD`、`GUANGDADA_CODEBASE_ROOTS` 等
 - **前端跳转**：`NEXT_PUBLIC_PINGCODE_WEB_BASE`、`NEXT_PUBLIC_PINGCODE_DEFECT_BOARD_URL`
+
+## 运行诊断与报表脚本（独立运行）
+
+仓库 `scripts/` 目录下包含多个用于调试 PingCode 和 Insight 的独立脚本（如 `test-with-cookie.js`、`fetch-insight-metrics.js` 等）。
+
+由于这些脚本现在依赖环境变量运行，请按以下步骤执行：
+
+```bash
+# 1. 确保 .env.local 已配置好 PINGCODE_COOKIE 或 PINGCODE_TOKEN
+# 2. 使用 Node.js 的 --env-file 参数加载配置
+node --env-file=.env.local scripts/test-with-cookie.js
+node --env-file=.env.local scripts/fetch-insight-metrics.js
+node --env-file=.env.local scripts/diagnose-pingcode-detailed.js
+```
+
+> **注意**：如果未在 `.env.local` 中配置对应的 Cookie/Token，脚本将因缺失凭证而报错退出，**不再使用默认的硬编码值**，以确保凭证安全。
 
 ## 钉钉 Stream 与逛答答
 

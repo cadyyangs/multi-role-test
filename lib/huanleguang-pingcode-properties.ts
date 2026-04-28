@@ -15,6 +15,7 @@ export const DEFAULT_HUANLEGUANG_WEIXIN_GAODING_MODULE_OPTION_ID = '64b78b1ff81c
 /** 用户输入（*平台/应用 的值）→ PingCode 树选项展示名 */
 const PLATFORM_APPLICATION_TO_CANONICAL: Record<string, string> = {
     '抖音稿定商品': '稿定商品 - 抖音',
+    '抖音-稿定商品': '稿定商品 - 抖音',
     '小红书': '稿定商品 - 小红书',
     '微信 - 稿定商品': '稿定商品 - 微信小店',
     '微信小店': '稿定商品 - 微信小店',
