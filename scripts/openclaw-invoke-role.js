@@ -6,6 +6,9 @@
  * 用法与旧 CLI 一致（由 orchestrate.js 中 openclawRun 拼出）：
  *   node scripts/openclaw-invoke-role.js <roleName> --input <path> --output <path> [其它参数]
  *
+ * 默认优先委托 scripts/hermes-invoke-role.js，确保 multi-role-test 也先走 Hermes。
+ * 如需强制回到 OpenClaw 旧链路，请设置 GUANGDADA_DEEP_AGENT_PROVIDER=openclaw。
+ *
  * 若配置了 GUANGDADA_OPENCLAW_REMOTE_CHAT_URL（或 REMOTE_URL+PATH），则走远程 HTTP，
  * 与逛答答/钉钉 OpenClaw 一致，不执行本机 npx openclaw。
  *
@@ -21,6 +24,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const openclawInvokeCliPath = path.join(__dirname, '../lib/openclaw-invoke-cli.js');
+const hermesInvokeRolePath = path.join(__dirname, './hermes-invoke-role.js');
 
 const argv = process.argv.slice(2);
 
@@ -29,6 +33,8 @@ if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
 用法: node openclaw-invoke-role.js <roleName> [--input PATH] [--output PATH] ...
 
 环境变量:
+  GUANGDADA_DEEP_AGENT_PROVIDER=hermes 默认优先委托 Hermes；设为 openclaw 强制旧链路
+  GUANGDADA_HERMES_*                Hermes 配置；委托 scripts/hermes-invoke-role.js 时生效
   GUANGDADA_OPENCLAW_REMOTE_*       与 lib/openclaw-invoke-cli 一致；配置远程后本脚本也不跑本机 npx
   OPENCLAW_INVOKE_SKIP_LEGACY=1     未配置远程时：跳过「npx openclaw run」，直接使用 agent --local
   OPENCLAW_AGENT_TIMEOUT_SEC=600      超时（秒）；未设时可用 GUANGDADA_OPENCLAW_TIMEOUT_SEC，默认 600
@@ -202,6 +208,23 @@ function resolveOrchestrateAgentId() {
     return a || 'main';
 }
 
+function getDeepAgentProvider() {
+    const explicit = String(process.env.GUANGDADA_DEEP_AGENT_PROVIDER || '')
+        .trim()
+        .toLowerCase();
+    return explicit === 'openclaw' ? 'openclaw' : 'hermes';
+}
+
+function runHermesRoleAdapter() {
+    const r = spawnSync(process.execPath, [hermesInvokeRolePath, roleName, ...extra], {
+        encoding: 'utf8',
+        stdio: 'inherit',
+        shell: false,
+        env: process.env,
+    });
+    return r.status ?? 1;
+}
+
 function tryPersistAgentJsonToOutputFile(parsed, agentStdout) {
     if (!parsed.output || /[/\\]$/.test(parsed.output) || parsed.output.endsWith('/')) {
         return false;
@@ -302,6 +325,10 @@ async function runAgentRemote(parsed, extraArgv) {
 async function main() {
     const parsedArgs = parseRoleArgs(roleName, extra);
     const { getOpenClawRemoteChatUrl } = require(openclawInvokeCliPath);
+
+    if (getDeepAgentProvider() === 'hermes') {
+        process.exit(runHermesRoleAdapter());
+    }
 
     if (getOpenClawRemoteChatUrl()) {
         await runAgentRemote(parsedArgs, extra);

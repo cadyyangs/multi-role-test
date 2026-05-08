@@ -1,6 +1,7 @@
 /** 纯 Node 脚本请使用 lib/openclaw-invoke-cli.js（逻辑需与此文件保持一致） */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { invokeHermesAgent } from '@/lib/hermes-agent';
 import { getOpenClawChildEnv, getOpenClawShellPreamble } from '@/lib/openclaw-child-env';
 import {
     invokeOpenClawRemoteHttp,
@@ -15,6 +16,20 @@ const DEFAULT_TIMEOUT_SEC = 180;
 
 function isOpenClawLocalCliDisabled(): boolean {
     return String(process.env.GUANGDADA_OPENCLAW_DISABLE_LOCAL_CLI || '').trim() === '1';
+}
+
+function getDeepAgentProvider(): 'hermes' | 'openclaw' {
+    const explicit = String(process.env.GUANGDADA_DEEP_AGENT_PROVIDER || '')
+        .trim()
+        .toLowerCase();
+    if (explicit === 'openclaw') {
+        return 'openclaw';
+    }
+    return 'hermes';
+}
+
+function shouldFallbackToOpenClaw(): boolean {
+    return String(process.env.GUANGDADA_HERMES_FALLBACK_OPENCLAW || '1').trim() !== '0';
 }
 
 export type OpenClawAgentResult = {
@@ -139,6 +154,20 @@ export async function invokeOpenClawAgent(input: {
     /** 覆盖进程级 GUANGDADA_OPENCLAW_REMOTE_*（如钉钉转发 Cookie 到 Next） */
     remoteAuth?: OpenClawRemoteAuth;
 }) {
+    if (getDeepAgentProvider() === 'hermes') {
+        try {
+            return (await invokeHermesAgent(input)) satisfies OpenClawAgentResult;
+        } catch (error) {
+            if (!shouldFallbackToOpenClaw()) {
+                throw error;
+            }
+            console.warn(
+                '[deep-agent] Hermes 调用失败，回退 OpenClaw:',
+                error instanceof Error ? error.message : String(error),
+            );
+        }
+    }
+
     const agentId =
         input.agentId?.trim() ||
         String(process.env.GUANGDADA_OPENCLAW_AGENT_ID || '').trim() ||

@@ -56,6 +56,26 @@ function setReportCache(key: string, data: any) {
     reportCache.set(key, { data, timestamp: Date.now() });
 }
 
+function buildFallbackPreventionMeasure(row: {
+    title?: string;
+    introductionReason?: string;
+}): string {
+    const text = `${row.title || ''} ${row.introductionReason || ''}`;
+    if (/上传|图片|素材|主图|底图|sku/i.test(text)) {
+        return '补充素材上传、图片规格和 SKU 边界回归用例，发布前用真实商品校验。';
+    }
+    if (/导出|文件|生成/i.test(text)) {
+        return '为导出和异步文件生成链路增加失败重试、空结果和权限场景验证。';
+    }
+    if (/接口|超时|同步|状态/i.test(text)) {
+        return '增加接口超时、状态同步和幂等性监控，异常时触发告警和回归检查。';
+    }
+    if (/显示|展示|加载|按钮|前端/i.test(text)) {
+        return '补充关键页面视觉回归和数据映射用例，覆盖加载、空态和权限差异。';
+    }
+    return '建立发布前专项回归清单，结合问题复盘补充自动化和监控校验。';
+}
+
 export async function GET(request: NextRequest) {
     try {
         const { searchParams } = new URL(request.url);
@@ -223,11 +243,17 @@ export async function GET(request: NextRequest) {
         
         const newIntroBugs = {
             ...newIntroBugsBase,
-            rows: newIntroBugsBase.rows.map((row) => ({
-                ...row,
-                introductionReason: reasonMap[row.id] || '待分析',
-                preventionMeasure: preventionMap[row.id] || '待分析',
-            })),
+            rows: newIntroBugsBase.rows.map((row) => {
+                const introductionReason = reasonMap[row.id] || '信息不足，需结合代码或复盘确认。';
+                return {
+                    ...row,
+                    introductionReason,
+                    preventionMeasure: preventionMap[row.id] || buildFallbackPreventionMeasure({
+                        title: row.title,
+                        introductionReason,
+                    }),
+                };
+            }),
         };
         
         // 等待 LLM 总结完成

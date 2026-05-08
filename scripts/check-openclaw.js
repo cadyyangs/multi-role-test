@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 检查本机 openclaw CLI，并可选探测 quality-hub 的 GET /api/openclaw/chat
+ * 检查本机 Hermes / OpenClaw CLI，并可选探测 quality-hub 的 GET /api/openclaw/chat
  * 用法：node scripts/check-openclaw.js
  *       QUALITY_HUB_URL=http://127.0.0.1:3000 node scripts/check-openclaw.js
  */
@@ -16,7 +16,17 @@ function tryVersion(bin, args) {
 }
 
 function main() {
-    console.log('=== OpenClaw CLI ===\n');
+    console.log('=== Hermes CLI（优先使用） ===\n');
+    const hermes = tryVersion(process.env.GUANGDADA_HERMES_CMD || 'hermes', ['--version']);
+    if (hermes) {
+        console.log('✓ hermes 可用');
+        console.log('  ', hermes);
+    } else {
+        console.error('✗ 未检测到 hermes。请安装 Hermes，或设置 GUANGDADA_DEEP_AGENT_PROVIDER=openclaw 回到旧链路。\n');
+        process.exitCode = 1;
+    }
+
+    console.log('\n=== OpenClaw CLI（兼容回退） ===\n');
     const direct = tryVersion('openclaw', ['--version']);
     const npx = direct ? null : tryVersion('npx', ['openclaw', '--version']);
 
@@ -27,8 +37,7 @@ function main() {
         console.log('✓ 通过 npx openclaw 可用（建议：npm i -g openclaw 或保证 npx 可访问）');
         console.log('  ', npx);
     } else {
-        console.error('✗ 未检测到 openclaw。请安装：npm i -g openclaw 或确保 npx openclaw --version 可执行。\n');
-        process.exitCode = 1;
+        console.error('✗ 未检测到 openclaw。Hermes 正常时不影响优先链路；如需回退请安装 openclaw。\n');
     }
 
     const base = String(process.env.QUALITY_HUB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
@@ -49,6 +58,13 @@ function main() {
                 return;
             }
             console.log(`HTTP ${res.status}`);
+            if (json?.data?.deepAgentProvider) {
+                console.log('  深度分析 Agent:', json.data.deepAgentProvider);
+            }
+            if (json?.data?.hermesCli) {
+                const h = json.data.hermesCli;
+                console.log('  Hermes 探测:', h.ok ? 'ok' : 'fail', h.versionLine || h.error || '');
+            }
             if (json?.data?.openclawCli) {
                 const c = json.data.openclawCli;
                 console.log('  CLI 探测:', c.ok ? 'ok' : 'fail', c.versionLine || c.error || '');

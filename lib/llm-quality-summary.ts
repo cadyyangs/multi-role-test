@@ -5,6 +5,7 @@
  * 输出包含：核心发现问题、风险识别、改进建议、行动计划
  * 环境变量：OPENAI_API_KEY、OPENAI_API_BASE、OPENAI_MODEL
  */
+import { invokeHermesAgent } from '@/lib/hermes-agent';
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const OPENAI_API_BASE =
@@ -70,6 +71,59 @@ export type QualityAnalysisSummary = {
     overallRating: '优秀' | '良好' | '一般' | '需改进';
 };
 
+function parseSummaryJson(content: string): QualityAnalysisSummary | null {
+    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+    const jsonStr = jsonMatch ? jsonMatch[1].trim() : content.trim();
+    try {
+        const parsed = JSON.parse(jsonStr) as QualityAnalysisSummary;
+        if (
+            Array.isArray(parsed.keyFindings) &&
+            Array.isArray(parsed.risks) &&
+            Array.isArray(parsed.recommendations) &&
+            Array.isArray(parsed.actionPlan) &&
+            typeof parsed.overallScore === 'number'
+        ) {
+            return parsed;
+        }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+async function generateHermesSummary(
+    input: QualitySummaryInput,
+): Promise<QualityAnalysisSummary | null> {
+    const message = `你是资深质量管理专家。请根据以下质量指标生成质量分析总结。
+
+要求：
+1. 只输出 JSON，不要 Markdown，不要解释。
+2. JSON 字段必须包含 keyFindings、risks、recommendations、actionPlan、overallScore、overallRating。
+3. risks.level 只能是 高/中/低；actionPlan.priority 只能是 P0/P1/P2；overallRating 只能是 优秀/良好/一般/需改进。
+
+输入数据：
+${JSON.stringify({
+    periodLabel: input.periodLabel,
+    indicators: input.indicators,
+    charts: input.charts,
+    p1PlusBugs: input.p1PlusBugs,
+    rollbacks: input.rollbacks,
+    financialLosses: input.financialLosses,
+    newIntroBugs: input.newIntroBugs,
+}, null, 2)}`;
+
+    try {
+        const result = await invokeHermesAgent({
+            message,
+            timeoutSec: Number(process.env.QUALITY_LLM_HERMES_TIMEOUT_SEC) || 120,
+        });
+        return parseSummaryJson(result.text);
+    } catch (error) {
+        console.error('[llm-quality-summary] Hermes fallback failed:', error);
+        return null;
+    }
+}
+
 /**
  * 生成质量分析 LLM 总结；未配置密钥时返回基于规则的总结
  */
@@ -79,6 +133,10 @@ export async function generateQualitySummary(
     const fallback = generateRuleBasedSummary(input);
 
     if (!OPENAI_API_KEY) {
+        const hermes = await generateHermesSummary(input);
+        if (hermes) {
+            return hermes;
+        }
         console.log('[llm-quality-summary] 未配置 OPENAI_API_KEY，使用规则生成');
         return fallback;
     }
@@ -163,6 +221,10 @@ ${input.indicators.map(i => `- ${i.name}: ${i.currentValue}（${i.status}）- ${
 
         if (!res.ok || data.error) {
             console.error('[llm-quality-summary] API error:', data.error || res.statusText);
+            const hermes = await generateHermesSummary(input);
+            if (hermes) {
+                return hermes;
+            }
             return fallback;
         }
 
@@ -171,33 +233,31 @@ ${input.indicators.map(i => `- ${i.name}: ${i.currentValue}（${i.status}）- ${
         
         if (!content) {
             console.warn('[llm-quality-summary] LLM 返回空内容');
-            return fallback;
-        }
-
-        // 解析 JSON（处理可能的 Markdown 代码块）
-        const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-        const jsonStr = jsonMatch ? jsonMatch[1].trim() : content;
-
-        try {
-            const parsed = JSON.parse(jsonStr) as QualityAnalysisSummary;
-            // 验证必要字段
-            if (
-                Array.isArray(parsed.keyFindings) &&
-                Array.isArray(parsed.risks) &&
-                Array.isArray(parsed.recommendations) &&
-                Array.isArray(parsed.actionPlan) &&
-                typeof parsed.overallScore === 'number'
-            ) {
-                return parsed;
+            const hermes = await generateHermesSummary(input);
+            if (hermes) {
+                return hermes;
             }
             return fallback;
-        } catch (e) {
-            console.error('[llm-quality-summary] JSON parse error:', e);
-            return fallback;
         }
+
+        const parsed = parseSummaryJson(content);
+        if (parsed) {
+            return parsed;
+        }
+
+        console.error('[llm-quality-summary] JSON parse error');
+        const hermes = await generateHermesSummary(input);
+        if (hermes) {
+            return hermes;
+        }
+        return fallback;
     } catch (e) {
         console.error('[llm-quality-summary] Exception:', e);
-        return fallback;
+        const hermes = await generateHermesSummary(input);
+        if (hermes) {
+            return hermes;
+        }
+            return fallback;
     }
 }
 
