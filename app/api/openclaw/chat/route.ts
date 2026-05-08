@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { probeHermesCli } from '@/lib/hermes-agent';
 import { invokeOpenClawAgent } from '@/lib/openclaw-agent';
 import { probeOpenClawCli } from '@/lib/openclaw-cli-probe';
 import {
@@ -61,13 +62,19 @@ function parseForwardedRemoteAuth(request: Request): OpenClawRemoteAuth | undefi
 /** GET：本机 OpenClaw CLI 探测 + 接口说明（不调用模型，不消耗 token） */
 export async function GET() {
     try {
-        const cli = await probeOpenClawCli();
+        const [hermesCli, cli] = await Promise.all([probeHermesCli(), probeOpenClawCli()]);
         const cmd =
             String(process.env.GUANGDADA_OPENCLAW_CMD || '').trim() || 'npx openclaw agent --local';
+        const hermesCmd = String(process.env.GUANGDADA_HERMES_CMD || '').trim() || 'hermes';
+        const deepAgentProvider = String(process.env.GUANGDADA_DEEP_AGENT_PROVIDER || 'hermes')
+            .trim()
+            .toLowerCase();
 
         return NextResponse.json({
             success: true,
             data: {
+                deepAgentProvider,
+                hermesCli,
                 openclawCli: cli,
                 openclawRemote: {
                     configured: isOpenClawRemoteConfigured(),
@@ -82,12 +89,20 @@ export async function GET() {
                 ),
                 invokeCommandPreview: isOpenClawRemoteConfigured()
                     ? `POST ${getOpenClawRemoteChatUrl()}`
-                    : `${cmd} --agent <id> --message <text> --timeout <sec> --json`,
+                    : deepAgentProvider === 'openclaw'
+                      ? `${cmd} --agent <id> --message <text> --timeout <sec> --json`
+                      : `${hermesCmd} chat -q <text> -Q --source quality-hub`,
                 postBody: {
                     message: 'string（必填）',
-                    timeoutSec: 'number（可选，默认与 GUANGDADA_OPENCLAW_* 一致）',
+                    timeoutSec: 'number（可选，默认与 GUANGDADA_HERMES_* / GUANGDADA_OPENCLAW_* 一致）',
                 },
                 envHints: [
+                    'GUANGDADA_DEEP_AGENT_PROVIDER：默认 hermes；设为 openclaw 可回到旧链路',
+                    'GUANGDADA_HERMES_CMD：默认 hermes',
+                    'GUANGDADA_HERMES_MODEL：可选，覆盖 Hermes 默认模型',
+                    'GUANGDADA_HERMES_TIMEOUT_SEC：Hermes 调用超时秒数',
+                    'GUANGDADA_HERMES_WORKDIR：Hermes 工作目录；未设时复用 GUANGDADA_OPENCLAW_WORKDIR 或当前目录',
+                    'GUANGDADA_HERMES_FALLBACK_OPENCLAW：默认 1，Hermes 失败时回退 OpenClaw；设为 0 可关闭',
                     'GUANGDADA_OPENCLAW_REMOTE_CHAT_URL：整段 POST 地址（可含 ?session=），优先级高于 REMOTE_URL+PATH',
                     'GUANGDADA_OPENCLAW_REMOTE_URL：内网根地址；与 REMOTE_PATH、REMOTE_QUERY 拼接',
                     'GUANGDADA_OPENCLAW_REMOTE_PATH：默认 /api/openclaw/chat',

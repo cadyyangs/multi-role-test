@@ -12,6 +12,7 @@
     "dev:ok": "npm run dev:local",
     "dingtalk:stream": "bash scripts/run-dingtalk-stream.sh",
     "check:openclaw": "node scripts/check-openclaw.js",
+    "check:hermes": "node scripts/check-openclaw.js",
     "check:guangdada-deploy": "node scripts/check-guangdada-deploy-env.js",
     "test:dingtalk-openclaw": "node --env-file=.env.local scripts/test-dingtalk-openclaw.js",
     "test:dingtalk-openclaw:http": "node --env-file=.env.local scripts/test-dingtalk-openclaw.js --http",
