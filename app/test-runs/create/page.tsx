@@ -16,6 +16,7 @@ import {
     TEST_TYPES,
     withAll,
     MULTI_ROLE_TEST_TYPE_VALUE,
+    HERMES_BROWSER_TEST_TYPE_VALUE,
 } from '@/lib/test-run-options';
 import { getLocalTokenForPlatform } from '@/lib/local-playwright-tokens';
 import { LocalPlaywrightTokenPanel } from '@/components/local-playwright-token-panel';
@@ -42,6 +43,7 @@ function CreateTestRunPageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const urlCaseIdsApplied = useRef(false);
+    const urlPrefillApplied = useRef(false);
     const [submitting, setSubmitting] = useState(false);
     const [casesLoading, setCasesLoading] = useState(true);
     const [casesError, setCasesError] = useState<string | null>(null);
@@ -64,6 +66,48 @@ function CreateTestRunPageContent() {
     });
     /** multi-role-test 类型可选填，亦可在任务描述中写链接 */
     const [multiRoleTargetUrl, setMultiRoleTargetUrl] = useState('');
+    /** Hermes 浏览器测试配置 */
+    const [hermesTargetUrl, setHermesTargetUrl] = useState('');
+    const [hermesCookie, setHermesCookie] = useState('');
+    const [hermesScope, setHermesScope] = useState('');
+    const sourceContractCode = searchParams.get('contractCode') || '';
+    const sourceContractTitle = searchParams.get('contractTitle') || '';
+    const sourceRequirementId = searchParams.get('requirementId') || '';
+    const sourceRequirementTitle = searchParams.get('requirementTitle') || '';
+
+    useEffect(() => {
+        if (urlPrefillApplied.current) return;
+        urlPrefillApplied.current = true;
+
+        const platform = searchParams.get('platform') || '';
+        const environment = searchParams.get('environment') || '';
+        const testType = searchParams.get('testType') || '';
+        const taskName = searchParams.get('taskName') || '';
+        const taskDescription = searchParams.get('taskDescription') || '';
+
+        const validPlatform = platform && platforms.some((item) => item.value === platform)
+            ? platform
+            : '';
+        const validEnvironment = environment && environments.some((item) => item.value === environment)
+            ? environment
+            : '';
+        const validTestType = testType && testTypes.some((item) => item.value === testType)
+            ? testType
+            : '';
+
+        if (!validPlatform && !validEnvironment && !validTestType && !taskName && !taskDescription) {
+            return;
+        }
+
+        setFormData((prev) => ({
+            ...prev,
+            ...(validPlatform ? { platform: validPlatform } : {}),
+            ...(validEnvironment ? { environment: validEnvironment } : {}),
+            ...(validTestType ? { testType: validTestType } : {}),
+            ...(taskName ? { taskName } : {}),
+            ...(taskDescription ? { taskDescription } : {}),
+        }));
+    }, [searchParams]);
 
     useEffect(() => {
         let cancelled = false;
@@ -102,6 +146,7 @@ function CreateTestRunPageContent() {
         const validIds = new Set(ids.filter((id) => caseList.some((c) => c.caseId === id)));
         if (validIds.size > 0) {
             setSelectedCaseIds(validIds);
+            setCaseSectionOpen(true);
             urlCaseIdsApplied.current = true;
         }
     }, [caseList, searchParams]);
@@ -211,12 +256,20 @@ function CreateTestRunPageContent() {
                 formData.taskDescription,
                 taskAttachments,
             );
+            const normalizedPackedDescription = packedDescription ?? '';
+            const normalizedHermesScope = hermesScope.trim();
+            const hermesTaskDescription = normalizedHermesScope
+                ? [normalizedPackedDescription, `测试范围：${normalizedHermesScope}`]
+                    .filter(Boolean)
+                    .join('\n\n')
+                : packedDescription;
 
             const res = await fetch('/api/test-runs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     runId,
+                    requirementId: sourceRequirementId || null,
                     platform: formData.platform || null,
                     taskName: formData.taskName || null,
                     taskDescription: packedDescription,
@@ -233,6 +286,7 @@ function CreateTestRunPageContent() {
             const platformKey = formData.platform?.trim() || 'douyin';
             const authToken = getLocalTokenForPlatform(platformKey);
             const isMultiRole = formData.testType === MULTI_ROLE_TEST_TYPE_VALUE;
+            const isHermesBrowser = formData.testType === HERMES_BROWSER_TEST_TYPE_VALUE;
             const multiUrl = multiRoleTargetUrl.trim();
             const startRes = await fetch(`/api/test-runs/${encodeURIComponent(runId)}/start`, {
                 method: 'POST',
@@ -241,12 +295,21 @@ function CreateTestRunPageContent() {
                     platform: formData.platform || null,
                     taskName: formData.taskName || null,
                     taskDescription: packedDescription,
+                    requirementId: sourceRequirementId || null,
                     environment: formData.environment,
                     testType: formData.testType,
                     selectedCaseIds:
                         selectedCaseIds.size > 0 ? Array.from(selectedCaseIds) : undefined,
                     ...(authToken ? { authToken } : {}),
                     ...(isMultiRole && multiUrl ? { multiRoleTargetUrl: multiUrl } : {}),
+                    ...(isHermesBrowser ? {
+                        // 即使 URL 为空也发送，避免导致 taskDescription 丢失
+                        multiRoleTargetUrl: hermesTargetUrl.trim() || undefined,
+                        authToken: hermesCookie || authToken,
+                        taskDescription: hermesTaskDescription,
+                        hermesScope: normalizedHermesScope || undefined,
+                        hermesTestMode: normalizedHermesScope ? 'focused' : 'smoke',
+                    } : {}),
                 }),
             });
 
@@ -272,8 +335,31 @@ function CreateTestRunPageContent() {
 
             <h1 className="text-2xl font-bold mb-6">新建测试</h1>
 
-            {formData.testType !== MULTI_ROLE_TEST_TYPE_VALUE ? (
+            {(sourceContractCode || sourceContractTitle) && (
+                <div className="mb-4 rounded-lg border border-indigo-100 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900">
+                    <span className="font-semibold">来自质量契约</span>
+                    <span className="ml-2 font-mono text-xs">{sourceContractCode}</span>
+                    {sourceContractTitle && <span className="ml-2">{sourceContractTitle}</span>}
+                    {selectedCaseIds.size > 0 && (
+                        <span className="ml-2 text-indigo-700">已预选 {selectedCaseIds.size} 条关联用例</span>
+                    )}
+                </div>
+            )}
+
+            {(sourceRequirementId || sourceRequirementTitle) && (
+                <div className="mb-4 rounded-lg border border-violet-100 bg-violet-50/70 px-4 py-3 text-sm text-violet-900">
+                    <span className="font-semibold">来自需求</span>
+                    {sourceRequirementTitle && <span className="ml-2">{sourceRequirementTitle}</span>}
+                    {sourceRequirementId && <span className="ml-2 font-mono text-xs">{sourceRequirementId.slice(0, 10)}</span>}
+                </div>
+            )}
+
+            {formData.testType !== MULTI_ROLE_TEST_TYPE_VALUE && formData.testType !== HERMES_BROWSER_TEST_TYPE_VALUE ? (
                 <LocalPlaywrightTokenPanel />
+            ) : formData.testType === HERMES_BROWSER_TEST_TYPE_VALUE ? (
+                <div className="mb-4 rounded-lg border border-emerald-100 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-900 leading-relaxed">
+                    当前为 <strong>Hermes 浏览器测试</strong>：由 Hermes Agent 驱动浏览器进行探索式测试，无需配置 Playwright Token。认证 Cookie 可在上方表单中直接填写。
+                </div>
             ) : (
                 <div className="mb-4 rounded-lg border border-violet-100 bg-violet-50/50 px-3 py-2 text-xs text-violet-900 leading-relaxed">
                     当前为 <strong>multi-role-test</strong>：由本机{' '}
@@ -357,6 +443,53 @@ function CreateTestRunPageContent() {
                                     onChange={(e) => setMultiRoleTargetUrl(e.target.value)}
                                     placeholder="https://…"
                                     className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                />
+                            </div>
+                        </div>
+                    ) : null}
+
+                    {formData.testType === HERMES_BROWSER_TEST_TYPE_VALUE ? (
+                        <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-3 space-y-3">
+                            <p className="text-sm text-gray-800">
+                                <span className="font-semibold text-gray-900">Hermes 浏览器（AI 探索式测试）</span>
+                                <span className="block text-xs text-gray-600 mt-1 leading-relaxed">
+                                    由 Hermes Agent 驱动浏览器进行探索式测试，自动导航、点击、检测错误并生成报告。适合发现意外 bug 和 UX 问题。
+                                </span>
+                            </p>
+                            <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                    测试目标 URL <span className="text-red-500">*</span>
+                                </label>
+                                <input
+                                    type="url"
+                                    value={hermesTargetUrl}
+                                    onChange={(e) => setHermesTargetUrl(e.target.value)}
+                                    placeholder="例如：http://10.1.66.192:5173/batch-update-category"
+                                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                    认证 Cookie（可选）
+                                </label>
+                                <input
+                                    type="text"
+                                    value={hermesCookie}
+                                    onChange={(e) => setHermesCookie(e.target.value)}
+                                    placeholder="eyJ0eXAiOiJKV1Qi..."
+                                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-medium text-gray-600 mb-1">
+                                    测试范围（可选）
+                                </label>
+                                <input
+                                    type="text"
+                                    value={hermesScope}
+                                    onChange={(e) => setHermesScope(e.target.value)}
+                                    placeholder="例如：全站 / 修改类目 / 通用卖点 / 落地配服务"
+                                    className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                 />
                             </div>
                         </div>
@@ -510,9 +643,9 @@ function CreateTestRunPageContent() {
                                 <p className="text-xs text-gray-500 mb-2">
                                     勾选后仅跑所选 caseId（库内用例需在 steps 中配置 JSON：{' '}
                                     <code className="bg-gray-100 px-1 rounded">
-                                        {`{"automation":{"path":"/your/path"}}`}
+                                        {`{"automation":{"path":"/your/path","textIncludes":["保存成功"]}}`}
                                     </code>
-                                    ，或与内置键如 HOME-001 一致）
+                                    ，API 可配置 responseIncludes；或与内置键如 HOME-001 一致）
                                 </p>
 
                         {/* 搜索框 */}

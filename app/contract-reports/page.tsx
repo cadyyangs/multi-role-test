@@ -28,6 +28,12 @@ type ContractExecutionSummary = {
 type TestRunRow = {
     id: string;
     runId: string;
+    requirement: {
+        id: string;
+        key: string;
+        title: string;
+        source: string | null;
+    } | null;
     platform: string | null;
     taskName: string | null;
     environment: string;
@@ -74,6 +80,7 @@ export default function ContractReportsPage() {
     const [bulkSyncInput, setBulkSyncInput] = useState('');
     const [bulkSyncMessage, setBulkSyncMessage] = useState<string | null>(null);
     const [pingCodeSyncDays, setPingCodeSyncDays] = useState('120');
+    const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
     async function copyText(text: string, successMessage: string) {
         try {
@@ -86,7 +93,12 @@ export default function ContractReportsPage() {
 
     async function loadRuns() {
         try {
-            const res = await fetch('/api/test-runs?limit=50');
+            const params = new URLSearchParams({ limit: '50' });
+            if (typeof window !== 'undefined') {
+                const requirementId = new URLSearchParams(window.location.search).get('requirementId');
+                if (requirementId) params.set('requirementId', requirementId);
+            }
+            const res = await fetch(`/api/test-runs?${params.toString()}`);
             const data = await res.json();
             setRuns(Array.isArray(data.runs) ? data.runs : []);
         } catch {
@@ -114,6 +126,7 @@ export default function ContractReportsPage() {
             uncertain: allExecutions.filter((item) => item.conclusion === 'uncertain').length,
         };
     }, [reportRuns]);
+    const currentRequirement = reportRuns.find((run) => run.requirement)?.requirement || null;
 
     async function handleReviewAction(
         executionId: string,
@@ -312,112 +325,126 @@ export default function ContractReportsPage() {
             <div className="mb-8">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">验证报告中心</h1>
                 <p className="mt-1 text-slate-600">
-                    按运行查看契约验证结论，优先审查失败项和待确认项。
+                    {currentRequirement
+                        ? `需求 ${currentRequirement.key}：${currentRequirement.title}`
+                        : '按需求查看契约验证结论，优先审查失败项和待确认项。'}
                 </p>
             </div>
 
-            <div className="mb-6 grid gap-4 md:grid-cols-4">
-                <div className="card p-5">
+            <div className="mb-4 grid gap-3 md:grid-cols-4">
+                <div className="card p-4">
                     <p className="text-xs font-medium uppercase tracking-wide text-slate-500">报告数</p>
-                    <p className="mt-2 text-2xl font-semibold text-slate-900">{summary.runs}</p>
+                    <p className="mt-1 text-xl font-semibold text-slate-900">{summary.runs}</p>
                 </div>
-                <div className="card p-5">
+                <div className="card p-4">
                     <p className="text-xs font-medium uppercase tracking-wide text-slate-500">契约执行</p>
-                    <p className="mt-2 text-2xl font-semibold text-slate-900">{summary.executions}</p>
+                    <p className="mt-1 text-xl font-semibold text-slate-900">{summary.executions}</p>
                 </div>
-                <div className="card p-5">
+                <div className="card p-4">
                     <p className="text-xs font-medium uppercase tracking-wide text-slate-500">失败项</p>
-                    <p className="mt-2 text-2xl font-semibold text-red-700">{summary.failed}</p>
+                    <p className="mt-1 text-xl font-semibold text-red-700">{summary.failed}</p>
                 </div>
-                <div className="card p-5">
+                <div className="card p-4">
                     <p className="text-xs font-medium uppercase tracking-wide text-slate-500">待确认</p>
-                    <p className="mt-2 text-2xl font-semibold text-amber-700">{summary.uncertain}</p>
+                    <p className="mt-1 text-xl font-semibold text-amber-700">{summary.uncertain}</p>
                 </div>
             </div>
 
-            <div className="card mb-6 p-5">
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="min-w-0 flex-1">
-                        <h2 className="text-base font-semibold text-slate-900">批量回流缺陷状态</h2>
-                        <p className="mt-1 text-sm text-slate-500">
-                            每行一条，支持逗号或 Tab 分隔：`缺陷单号, 状态, 说明`。
-                            状态可填 `open / in_progress / fixed / closed / rejected`。
+            <details className="card mb-5 p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-slate-900">
+                    缺陷状态同步
+                    <span className="ml-2 text-xs font-normal text-slate-500">
+                        批量回流和 PingCode 实时同步
+                    </span>
+                </summary>
+                <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                        <div className="text-sm font-semibold text-slate-900">批量回流</div>
+                        <p className="mt-1 text-xs text-slate-500">
+                            每行一条：缺陷单号, 状态, 说明。状态支持 open / in_progress / fixed / closed / rejected。
                         </p>
                         <textarea
                             value={bulkSyncInput}
                             onChange={(e) => setBulkSyncInput(e.target.value)}
-                            rows={5}
+                            rows={4}
                             placeholder={'BUG-2026-001, fixed, 已修复待回归\nBUG-2026-002, in_progress, 开发处理中'}
-                            className="input-base mt-3 min-h-[120px] w-full font-mono text-sm"
+                            className="input-base mt-3 min-h-[96px] w-full font-mono text-sm"
                         />
-                        {bulkSyncMessage && (
-                            <div className="mt-3 text-sm text-slate-600">{bulkSyncMessage}</div>
-                        )}
-                    </div>
-                    <div className="shrink-0">
                         <button
                             type="button"
                             disabled={actingId === 'bulk-sync'}
                             onClick={handleBulkDefectSync}
-                            className="btn-primary"
+                            className="btn-primary mt-3"
                         >
                             批量同步
                         </button>
                     </div>
-                </div>
-            </div>
-
-            <div className="card mb-6 p-5">
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-                    <div className="min-w-0 flex-1">
-                        <h2 className="text-base font-semibold text-slate-900">PingCode 实时同步</h2>
-                        <p className="mt-1 text-sm text-slate-500">
-                            使用当前仓库里的 PingCode 鉴权与缺陷查询能力，按已关联缺陷单号回流真实状态。
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                        <div className="text-sm font-semibold text-slate-900">PingCode 同步</div>
+                        <p className="mt-1 text-xs text-slate-500">
+                            按已关联缺陷单号回流真实状态。
                         </p>
-                    </div>
-                    <div className="flex flex-wrap items-end gap-3">
-                        <label className="block">
-                            <span className="text-sm font-medium text-slate-700">回溯天数</span>
-                            <select
-                                value={pingCodeSyncDays}
-                                onChange={(e) => setPingCodeSyncDays(e.target.value)}
-                                className="input-base mt-1.5 min-w-[120px]"
+                        <div className="mt-3 flex flex-wrap items-end gap-3">
+                            <label className="block">
+                                <span className="text-sm font-medium text-slate-700">回溯天数</span>
+                                <select
+                                    value={pingCodeSyncDays}
+                                    onChange={(e) => setPingCodeSyncDays(e.target.value)}
+                                    className="input-base mt-1.5 min-w-[120px]"
+                                >
+                                    <option value="30">最近 30 天</option>
+                                    <option value="60">最近 60 天</option>
+                                    <option value="120">最近 120 天</option>
+                                    <option value="180">最近 180 天</option>
+                                </select>
+                            </label>
+                            <button
+                                type="button"
+                                disabled={actingId === 'pingcode-sync'}
+                                onClick={handlePingCodeSync}
+                                className="btn-primary"
                             >
-                                <option value="30">最近 30 天</option>
-                                <option value="60">最近 60 天</option>
-                                <option value="120">最近 120 天</option>
-                                <option value="180">最近 180 天</option>
-                            </select>
-                        </label>
-                        <button
-                            type="button"
-                            disabled={actingId === 'pingcode-sync'}
-                            onClick={handlePingCodeSync}
-                            className="btn-primary"
-                        >
-                            从 PingCode 同步
-                        </button>
+                                从 PingCode 同步
+                            </button>
+                        </div>
                     </div>
                 </div>
-            </div>
+                {bulkSyncMessage && (
+                    <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+                        {bulkSyncMessage}
+                    </div>
+                )}
+            </details>
 
             {loading ? (
-                <div className="card p-6 text-sm text-slate-500">加载中...</div>
+                <div className="card p-4 text-sm text-slate-500">加载中...</div>
             ) : reportRuns.length === 0 ? (
-                <div className="card p-6 text-sm text-slate-500">还没有生成过契约验证报告。</div>
+                <div className="card p-4 text-sm text-slate-500">还没有生成过契约验证报告。</div>
             ) : (
                 <div className="space-y-4">
                     {reportRuns.map((run) => {
                         const failed = run.contractExecutions.filter((item) => item.conclusion === 'fail');
                         const uncertain = run.contractExecutions.filter((item) => item.conclusion === 'uncertain');
                         const passed = run.contractExecutions.filter((item) => item.conclusion === 'pass');
+                        const isExpanded = expandedRunId === run.id;
+                        const focusText =
+                            failed.length > 0
+                                ? `优先关注 ${failed[0].contract?.code || '失败契约'}`
+                                : uncertain.length > 0
+                                  ? `优先确认 ${uncertain[0].contract?.code || '待确认契约'}`
+                                  : '当前以通过项为主';
 
                         return (
-                            <div key={run.id} className="card p-6">
+                            <div key={run.id} className="card p-4">
                                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                                     <div className="min-w-0 flex-1">
                                         <div className="mb-2 flex flex-wrap items-center gap-2">
                                             <span className="badge-slate">{run.runId}</span>
+                                            {run.requirement && (
+                                                <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-700">
+                                                    {run.requirement.key}
+                                                </span>
+                                            )}
                                             <span className="badge-slate">{run.environment}</span>
                                             <span className="badge-slate">{run.testType}</span>
                                             <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700">
@@ -433,27 +460,41 @@ export default function ContractReportsPage() {
                                         <h2 className="text-lg font-semibold text-slate-900">
                                             {run.taskName || '未命名任务'}
                                         </h2>
+                                        {run.requirement && (
+                                            <p className="mt-1 truncate text-sm text-violet-700">
+                                                需求：{run.requirement.title}
+                                            </p>
+                                        )}
                                         <p className="mt-1 text-sm text-slate-500">
                                             {new Date(run.startTime).toLocaleString('zh-CN')}
                                         </p>
-                                        <div className="mt-4 grid gap-4 md:grid-cols-3">
-                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                                        <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-600">
+                                            <span className="rounded-full bg-slate-100 px-2.5 py-1">
+                                                {focusText}
+                                            </span>
+                                            <span className="rounded-full bg-slate-100 px-2.5 py-1">
+                                                契约 {run._count.contractExecutions}
+                                            </span>
+                                            <span className="rounded-full bg-slate-100 px-2.5 py-1">
+                                                通过率 {run.passRate.toFixed(1)}%
+                                            </span>
+                                        </div>
+                                        {isExpanded && (
+                                            <>
+                                        <div className="mt-4 grid gap-3 md:grid-cols-3">
+                                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                                                 <div className="text-xs text-slate-500">审查重点</div>
                                                 <div className="mt-2 text-sm text-slate-700">
-                                                    {failed.length > 0
-                                                        ? `优先关注 ${failed[0].contract?.code || '失败契约'}`
-                                                        : uncertain.length > 0
-                                                          ? `优先确认 ${uncertain[0].contract?.code || '待确认契约'}`
-                                                          : '当前以通过项为主'}
+                                                    {focusText}
                                                 </div>
                                             </div>
-                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                                                 <div className="text-xs text-slate-500">契约覆盖</div>
                                                 <div className="mt-2 text-sm text-slate-700">
                                                     {run._count.contractExecutions} 条执行记录
                                                 </div>
                                             </div>
-                                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                                                 <div className="text-xs text-slate-500">运行通过率</div>
                                                 <div className="mt-2 text-sm text-slate-700">
                                                     {run.passRate.toFixed(1)}%
@@ -466,7 +507,7 @@ export default function ContractReportsPage() {
                                                 {[...failed, ...uncertain].slice(0, 5).map((item) => (
                                                     <div
                                                         key={item.id}
-                                                        className="rounded-xl border border-slate-200 bg-white p-3"
+                                                        className="rounded-lg border border-slate-200 bg-white p-3"
                                                     >
                                                         <div className="flex flex-wrap items-center gap-2">
                                                             <span className="font-medium text-slate-800">
@@ -659,13 +700,22 @@ export default function ContractReportsPage() {
                                                 ))}
                                             </div>
                                         )}
+                                            </>
+                                        )}
                                     </div>
-                                    <div className="shrink-0">
+                                    <div className="flex shrink-0 flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setExpandedRunId(isExpanded ? null : run.id)}
+                                            className="btn-secondary px-3 py-2"
+                                        >
+                                            {isExpanded ? '收起' : '审查明细'}
+                                        </button>
                                         <Link
                                             href={`/test-runs/${encodeURIComponent(run.runId)}`}
-                                            className="btn-secondary"
+                                            className="btn-secondary px-3 py-2"
                                         >
-                                            查看详情
+                                            打开报告
                                         </Link>
                                     </div>
                                 </div>

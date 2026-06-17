@@ -1,14 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PrismaClient } from '@/generated/prisma';
 import { executePlaywrightTests, updateTestRunSummary, TestExecutionConfig } from '@/lib/playwright-runner';
+import { executeHermesBrowserTests, updateHermesTestRunSummary, HermesBrowserConfig, resolveHermesBrowserIntent } from '@/lib/hermes-browser-runner';
 import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
 import { inferPlatformFromTaskName } from '@/lib/platform-extract';
 import { taskDescriptionForInference } from '@/lib/task-description';
 import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
 import { isMultiRoleTestType } from '@/lib/test-run-options';
 import { executeQualityContractsForRun } from '@/lib/quality-contract-executor';
+import { planContractDrivenTestRun } from '@/lib/contract-test-planner';
 
 const prisma = new PrismaClient();
+
+function optionalString(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const value = String(input).trim();
+  return value ? value : null;
+}
+
+async function resolveRequirementId(input: unknown): Promise<string | null> {
+  const value = optionalString(input);
+  if (!value) return null;
+  const item = await prisma.requirement.findFirst({
+    where: {
+      OR: [
+        { id: value },
+        { key: value },
+      ],
+    },
+    select: { id: true },
+  });
+  return item?.id ?? null;
+}
 
 // POST /api/test-runs/:runId/start - 开始执行测试
 export async function POST(
@@ -28,6 +51,10 @@ export async function POST(
       selectedCaseIds,
       authToken,
       multiRoleTargetUrl,
+      hermesScope,
+      hermesTestMode,
+      requirementId,
+      requirementKey,
     } = body as {
       platform?: string | null;
       taskName?: string | null;
@@ -37,13 +64,19 @@ export async function POST(
       selectedCaseIds?: string[];
       /** 本地页面临时传入的 JWT，不落库 */
       authToken?: string | null;
-      /** multi_role_test 时可选，写入 summary 与编排需求文件 */
+      /** multi_role_test / hermes-browser 时可选，写入 summary 与执行器配置 */
       multiRoleTargetUrl?: string | null;
+      /** hermes-browser 的干净结构化测试范围 */
+      hermesScope?: string | null;
+      /** hermes-browser 子模式：smoke / focused / exploratory */
+      hermesTestMode?: string | null;
+      requirementId?: string | null;
+      requirementKey?: string | null;
     };
 
     const existing = await prisma.testRun.findUnique({
       where: { runId },
-      select: { platform: true, taskName: true, taskDescription: true, testType: true },
+      select: { platform: true, taskName: true, taskDescription: true, testType: true, requirementId: true },
     });
     const mergedTestType =
       typeof testType === 'string' && testType.trim()
@@ -64,9 +97,21 @@ export async function POST(
         : null) ||
       (existing?.platform?.trim() || null) ||
       null;
+    const resolvedRequirementId =
+      await resolveRequirementId(requirementId || requirementKey) ||
+      existing?.requirementId ||
+      null;
 
-    const caseSource: 'library' | 'builtin' =
-      Array.isArray(selectedCaseIds) && selectedCaseIds.length > 0 ? 'library' : 'builtin';
+    const contractPlan = await planContractDrivenTestRun({
+      requirementId: resolvedRequirementId,
+      platform: resolvedPlatform,
+      taskName: mergedTaskName,
+      taskDescription: mergedTaskDescription,
+      testType: mergedTestType,
+      explicitCaseIds: Array.isArray(selectedCaseIds) ? selectedCaseIds : undefined,
+    });
+    const effectiveSelectedCaseIds = contractPlan.selectedCaseIds;
+    const caseSource = contractPlan.caseSource;
 
     const existingSummaryRow = await prisma.testRun.findUnique({
       where: { runId },
@@ -82,6 +127,8 @@ export async function POST(
     }
     const multiRoleUrlTrim =
       typeof multiRoleTargetUrl === 'string' ? multiRoleTargetUrl.trim() : '';
+    const isHermesBrowser = mergedTestType === 'hermes-browser';
+    const shouldPersistTargetUrl = (isMultiRoleTestType(mergedTestType) || isHermesBrowser) && multiRoleUrlTrim;
 
     // 更新测试状态为 running，并写入 caseSource 供趋势「库内任务」聚合（与仅内置 ID 的勾选区分）
     await prisma.testRun.update({
@@ -91,14 +138,18 @@ export async function POST(
         startTime: new Date(),
         taskName: mergedTaskName,
         taskDescription: mergedTaskDescription,
+        requirementId: resolvedRequirementId,
+        testMode: mergedTestType === 'hermes-browser' ? 'hermes-browser' : 'playwright',
         ...(resolvedPlatform ? { platform: resolvedPlatform } : {}),
         summary: JSON.stringify({
           ...prevSummary,
+          requirementId: resolvedRequirementId,
           caseSource,
+          contractPlanner: contractPlan.summary,
           ...(mergedTestType === 'all' && caseSource === 'builtin'
             ? { builtinFullSuite: true }
             : {}),
-          ...(isMultiRoleTestType(mergedTestType) && multiRoleUrlTrim
+          ...(shouldPersistTargetUrl
             ? { multiRoleTargetUrl: multiRoleUrlTrim }
             : {}),
         }),
@@ -107,23 +158,28 @@ export async function POST(
 
     // 异步执行 Playwright 测试
     // 不等待完成，立即返回
-    runTestsAsync(
-      runId,
-      resolvedPlatform,
-      mergedTaskName,
-      mergedTaskDescription,
-      environment,
-      mergedTestType,
-      Array.isArray(selectedCaseIds) ? selectedCaseIds : undefined,
-      caseSource,
-      typeof authToken === 'string' ? authToken : undefined,
-      isMultiRoleTestType(mergedTestType) && multiRoleUrlTrim ? multiRoleUrlTrim : undefined,
-    ).catch(console.error);
+    setTimeout(() => {
+      runTestsAsync(
+        runId,
+        resolvedPlatform,
+        mergedTaskName,
+        mergedTaskDescription,
+        environment,
+        mergedTestType,
+        effectiveSelectedCaseIds,
+        caseSource,
+        typeof authToken === 'string' ? authToken : undefined,
+        shouldPersistTargetUrl ? multiRoleUrlTrim : undefined,
+        typeof hermesScope === 'string' ? hermesScope : undefined,
+        typeof hermesTestMode === 'string' ? hermesTestMode : undefined,
+      ).catch(console.error);
+    }, 0);
 
     return NextResponse.json({ 
       success: true, 
       message: '测试已开始执行',
-      runId 
+      runId,
+      contractPlanner: contractPlan.summary,
     });
   } catch (error) {
     console.error('Failed to start test run:', error);
@@ -146,6 +202,8 @@ async function runTestsAsync(
   caseSource: 'library' | 'builtin' = 'builtin',
   authTokenOverride?: string,
   multiRoleTargetUrl?: string,
+  hermesScope?: string,
+  hermesTestMode?: string,
 ) {
   console.log(`\n🚀 Starting async test execution for ${runId}`);
   
@@ -163,8 +221,28 @@ async function runTestsAsync(
   };
 
   try {
-    const results = await executePlaywrightTests(config);
-    await updateTestRunSummary(runId, results, { caseSource });
+    // 根据 testMode 选择不同的测试执行器
+    if (testType === 'hermes-browser') {
+      const hermesIntent = resolveHermesBrowserIntent({
+        taskName,
+        taskDescription,
+        explicitScope: hermesScope,
+        testMode: hermesTestMode,
+      });
+      const hermesConfig: HermesBrowserConfig = {
+        runId,
+        targetUrl: multiRoleTargetUrl || process.env.PLAYWRIGHT_JD_BASE_URL || 'http://10.1.66.192:5173/batch-update-category',
+        cookie: authTokenOverride,
+        scope: hermesIntent.scope,
+        testType: hermesIntent.mode,
+        maxIterations: hermesIntent.maxIterations,
+      };
+      const results = await executeHermesBrowserTests(hermesConfig);
+      await updateHermesTestRunSummary(runId, results, { caseSource });
+    } else {
+      const results = await executePlaywrightTests(config);
+      await updateTestRunSummary(runId, results, { caseSource });
+    }
     await executeQualityContractsForRun(runId);
     console.log(`✅ Test execution completed for ${runId}`);
   } catch (error) {

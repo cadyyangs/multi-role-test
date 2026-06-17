@@ -6,6 +6,27 @@ import { isLegacyMultiRolePromptOnlyStub } from '@/lib/legacy-multi-role-stub';
 
 const prisma = new PrismaClient();
 
+function optionalString(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const value = String(input).trim();
+  return value ? value : null;
+}
+
+async function resolveRequirementId(input: unknown): Promise<string | null> {
+  const value = optionalString(input);
+  if (!value) return null;
+  const item = await prisma.requirement.findFirst({
+    where: {
+      OR: [
+        { id: value },
+        { key: value },
+      ],
+    },
+    select: { id: true },
+  });
+  return item?.id ?? null;
+}
+
 function resolveRunId(params: { runId: string }): string {
     const raw = params.runId;
     const normalized = normalizeRunIdFromRouteParam(raw);
@@ -28,10 +49,31 @@ export async function GET(
             contract: true,
           },
         },
+        requirement: {
+          select: {
+            id: true,
+            key: true,
+            title: true,
+            source: true,
+            content: true,
+          },
+        },
         results: {
           orderBy: { createdAt: 'asc' },
           include: {
-            testCase: true
+            testCase: {
+              include: {
+                qualityContract: {
+                  select: {
+                    id: true,
+                    code: true,
+                    title: true,
+                    module: true,
+                    level: true,
+                  },
+                },
+              },
+            },
           }
         },
       },
@@ -47,10 +89,31 @@ export async function GET(
               contract: true,
             },
           },
+          requirement: {
+            select: {
+              id: true,
+              key: true,
+              title: true,
+              source: true,
+              content: true,
+            },
+          },
           results: {
             orderBy: { createdAt: 'asc' },
             include: {
-              testCase: true,
+              testCase: {
+                include: {
+                  qualityContract: {
+                    select: {
+                      id: true,
+                      code: true,
+                      title: true,
+                      module: true,
+                      level: true,
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -77,10 +140,31 @@ export async function GET(
                         contract: true,
                     },
                 },
+                requirement: {
+                    select: {
+                        id: true,
+                        key: true,
+                        title: true,
+                        source: true,
+                        content: true,
+                    },
+                },
                 results: {
                     orderBy: { createdAt: 'asc' },
                     include: {
-                        testCase: true,
+                        testCase: {
+                            include: {
+                                qualityContract: {
+                                    select: {
+                                        id: true,
+                                        code: true,
+                                        title: true,
+                                        module: true,
+                                        level: true,
+                                    },
+                                },
+                            },
+                        },
                     },
                 },
             },
@@ -127,7 +211,9 @@ export async function PATCH(
       passRate,
       summary,
       platform,
-      taskName
+      taskName,
+      requirementId,
+      requirementKey,
     } = body;
     
     const updateData: any = {
@@ -152,6 +238,9 @@ export async function PATCH(
     }
     if (taskName !== undefined) {
       updateData.taskName = taskName;
+    }
+    if (requirementId !== undefined || requirementKey !== undefined) {
+      updateData.requirementId = await resolveRequirementId(requirementId || requirementKey);
     }
 
     const testRun = await prisma.testRun.update({

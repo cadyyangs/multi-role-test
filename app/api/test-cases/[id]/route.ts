@@ -23,6 +23,7 @@ export async function PUT(
             'testData',
             'expectedResult',
             'platformNote',
+            'qualityContractId',
         ];
         for (const f of fields) {
             if (body[f] !== undefined) data[f] = body[f];
@@ -30,10 +31,36 @@ export async function PUT(
         if (body.steps !== undefined) {
             data.steps = typeof body.steps === 'object' ? JSON.stringify(body.steps) : body.steps;
         }
+        if (body.qualityContractCode !== undefined) {
+            const code = String(body.qualityContractCode || '').trim();
+            if (!code) {
+                data.qualityContractId = null;
+            } else {
+                const contract = await prisma.qualityContract.findUnique({
+                    where: { code },
+                    select: { id: true },
+                });
+                data.qualityContractId = contract?.id ?? null;
+            }
+        }
+        if (body.qualityContractId === '') {
+            data.qualityContractId = null;
+        }
 
         const updated = await prisma.testCase.update({
             where: { id },
             data,
+            include: {
+                qualityContract: {
+                    select: {
+                        id: true,
+                        code: true,
+                        title: true,
+                        module: true,
+                        level: true,
+                    },
+                },
+            },
         });
         return NextResponse.json(updated);
     } catch (e) {

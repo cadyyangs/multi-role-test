@@ -7,8 +7,11 @@ import type { PrismaClient } from '@/generated/prisma';
 /** 全 0 且无结果行时，较快标记失败（秒级） */
 export const STALE_FAST_ZERO_MS = 90 * 1000;
 
-/** 仍为 running 且无 endTime 时，超过该时间则强制收尾（不依赖 totalCases 是否为 0，避免脏数据导致永远不修） */
+/** 仍为 running 且无 endTime 时，超过该时间则强制收尾（Playwright 通常几分钟内完成） */
 export const STUCK_RUNNING_MS = 5 * 60 * 1000;
+
+/** Hermes 浏览器测试耗时较长，给予更长的超时时间 */
+export const STUCK_RUNNING_HERMES_MS = 30 * 60 * 1000;
 
 type RunLike = {
     status: string;
@@ -56,7 +59,7 @@ export function staleFailureUpdateData() {
 /**
  * 尝试将挂起的 running 任务收尾；命中任一口径即更新并返回 true
  * - 90s+ 且汇总与结果均为 0：标失败
- * - 5min+ 仍 running 且无 endTime：按 TestResult 重算；无结果则失败
+ * - 5min+（Playwright）或 30min+（Hermes）仍 running 且无 endTime：按 TestResult 重算；无结果则失败
  */
 export async function tryFinalizeStuckRun(
     prisma: PrismaClient,
@@ -72,14 +75,19 @@ export async function tryFinalizeStuckRun(
     const age = Date.now() - new Date(run.startTime).getTime();
     const rc = run._count.results;
 
+    // Hermes 浏览器测试启动后较长时间没有结构化结果是正常现象，统一给予更长超时（30 分钟）
+    const isHermes = run.testMode === 'hermes-browser';
+    const stuckThreshold = isHermes ? STUCK_RUNNING_HERMES_MS : STUCK_RUNNING_MS;
+
     const fastZero =
+        !isHermes &&
         age >= STALE_FAST_ZERO_MS &&
         run.totalCases === 0 &&
         run.passedCases === 0 &&
         run.failedCases === 0 &&
         rc === 0;
 
-    const stuckLong = age >= STUCK_RUNNING_MS;
+    const stuckLong = age >= stuckThreshold;
 
     if (!fastZero && !stuckLong) {
         return false;

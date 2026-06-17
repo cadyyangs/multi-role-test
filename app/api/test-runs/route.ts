@@ -12,6 +12,27 @@ import { isMultiRoleTestType, MULTI_ROLE_TEST_TYPE_VALUE } from '@/lib/test-run-
 
 const prisma = new PrismaClient();
 
+function optionalString(input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  const value = String(input).trim();
+  return value ? value : null;
+}
+
+async function resolveRequirementId(input: unknown): Promise<string | null> {
+  const value = optionalString(input);
+  if (!value) return null;
+  const item = await prisma.requirement.findFirst({
+    where: {
+      OR: [
+        { id: value },
+        { key: value },
+      ],
+    },
+    select: { id: true },
+  });
+  return item?.id ?? null;
+}
+
 // GET /api/test-runs - 获取测试执行历史
 export async function GET(request: NextRequest) {
   try {
@@ -20,6 +41,7 @@ export async function GET(request: NextRequest) {
     const environment = searchParams.get('environment');
     const status = searchParams.get('status');
     const platform = searchParams.get('platform');
+    const requirementIdParam = searchParams.get('requirementId');
     
     const testType = searchParams.get('testType');
 
@@ -32,6 +54,9 @@ export async function GET(request: NextRequest) {
     }
     if (platform) {
       where.platform = platform;
+    }
+    if (requirementIdParam) {
+      where.requirementId = requirementIdParam;
     }
     if (testType) {
       where.testType = testType;
@@ -93,6 +118,14 @@ export async function GET(request: NextRequest) {
         _count: {
           select: { results: true, contractExecutions: true },
         },
+        requirement: {
+          select: {
+            id: true,
+            key: true,
+            title: true,
+            source: true,
+          },
+        },
       },
     });
 
@@ -132,6 +165,8 @@ export async function POST(request: NextRequest) {
       environment,
       testType,
       triggerType,
+      requirementId,
+      requirementKey,
     } = body;
 
     const explicitPlatform = typeof platform === 'string' && platform.trim() ? platform.trim() : null;
@@ -156,6 +191,7 @@ export async function POST(request: NextRequest) {
 
     const resolvedTestType =
       typeof testType === 'string' && testType.trim() ? testType.trim() : 'ui';
+    const resolvedRequirementId = await resolveRequirementId(requirementId || requirementKey);
 
     const legacyMultiRolePipeline =
       (body as { executionPipeline?: string }).executionPipeline === 'multi_role_test';
@@ -171,6 +207,7 @@ export async function POST(request: NextRequest) {
     const testRun = await prisma.testRun.create({
       data: {
         runId,
+        requirementId: resolvedRequirementId,
         platform: resolvedPlatform,
         taskName: taskName || null,
         taskDescription: taskDescStr,

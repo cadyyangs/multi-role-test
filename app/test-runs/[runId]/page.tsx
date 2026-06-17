@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { normalizeRunIdFromRouteParam } from '@/lib/test-run-id';
@@ -213,6 +213,7 @@ export default function TestRunDetailPage() {
 
   const statusDisplay = getStatusDisplay(testRun.status);
   const contractExecutions = Array.isArray(testRun.contractExecutions) ? testRun.contractExecutions : [];
+  const contractPlanner = parseContractPlannerSummary(testRun.summary);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -243,6 +244,18 @@ export default function TestRunDetailPage() {
         <h2 className="text-base sm:text-lg font-semibold text-slate-900 mb-4">基本信息</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <InfoItem label="运行 ID" value={testRun.runId} mono />
+          <InfoItem
+            label="需求"
+            value={testRun.requirement ? (
+              <Link
+                href={`/requirements/${encodeURIComponent(testRun.requirement.id)}`}
+                className="inline-flex max-w-full items-center gap-2 rounded bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700 hover:bg-violet-100"
+              >
+                <span className="font-mono">{testRun.requirement.key}</span>
+                <span className="truncate">{testRun.requirement.title}</span>
+              </Link>
+            ) : '-'}
+          />
           <InfoItem 
             label="平台" 
             value={testRun.platform ? (
@@ -317,6 +330,85 @@ export default function TestRunDetailPage() {
         </div>
       </div>
 
+      {contractPlanner && (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 mb-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h2 className="text-base sm:text-lg font-semibold text-slate-900">契约规划</h2>
+              <p className="mt-1 text-sm text-slate-500">
+                {formatPlannerMode(contractPlanner.mode)}
+                {contractPlanner.note ? `：${contractPlanner.note}` : ''}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700">
+                契约 {contractPlanner.plannedContracts.length}
+              </span>
+              <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-medium text-sky-700">
+                用例 {contractPlanner.selectedCaseIds.length}
+              </span>
+            </div>
+          </div>
+
+          {contractPlanner.plannedContracts.length > 0 && (
+            <div className="mt-4 grid gap-3">
+              {contractPlanner.plannedContracts.map((contract) => (
+                <div key={contract.id || contract.code} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-indigo-700">{contract.code}</span>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-xs text-slate-600">{contract.level}</span>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-xs text-slate-600">
+                          分数 {contract.score}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-sm font-medium text-slate-800" title={contract.title}>
+                        {contract.title}
+                      </div>
+                      {contract.reasons.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {contract.reasons.slice(0, 4).map((reason, index) => (
+                            <span
+                              key={`${contract.code}-${reason}-${index}`}
+                              className="rounded-full bg-white px-2 py-0.5 text-xs text-slate-600"
+                            >
+                              {reason}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex max-w-xl flex-wrap gap-1.5">
+                      {contract.caseIds.slice(0, 8).map((caseId) => (
+                        <span key={`${contract.code}-${caseId}`} className="rounded bg-white px-2 py-1 font-mono text-xs text-slate-600">
+                          {caseId}
+                        </span>
+                      ))}
+                      {contract.caseIds.length > 8 && (
+                        <span className="rounded bg-white px-2 py-1 text-xs text-slate-500">
+                          +{contract.caseIds.length - 8}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {contractPlanner.selectedCaseIds.length > 0 && contractPlanner.plannedContracts.length === 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {contractPlanner.selectedCaseIds.slice(0, 20).map((caseId) => (
+                <span key={caseId} className="rounded bg-slate-50 px-2 py-1 font-mono text-xs text-slate-600">
+                  {caseId}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 mb-6">
         <h2 className="text-base sm:text-lg font-semibold text-slate-900 mb-4">
           契约执行结果 ({contractExecutions.length})
@@ -362,8 +454,8 @@ export default function TestRunDetailPage() {
                           : 'bg-amber-100 text-amber-800';
 
                   return (
-                    <>
-                      <tr key={execution.id} className="border-t border-slate-100 hover:bg-slate-50">
+                    <Fragment key={execution.id}>
+                      <tr className="border-t border-slate-100 hover:bg-slate-50">
                         <td className="p-3">
                           <div className="font-medium text-slate-800">
                             {execution.contract?.code || '-'}
@@ -503,7 +595,7 @@ export default function TestRunDetailPage() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   )
                 })}
               </tbody>
@@ -530,6 +622,7 @@ export default function TestRunDetailPage() {
                   <th className="p-3 text-left font-medium text-slate-600">用例 ID</th>
                   <th className="p-3 text-left font-medium text-slate-600">用例名称</th>
                   <th className="p-3 text-left font-medium text-slate-600">模块</th>
+                  <th className="p-3 text-left font-medium text-slate-600">质量契约</th>
                   <th className="p-3 text-left font-medium text-slate-600">状态</th>
                   <th className="p-3 text-left font-medium text-slate-600">耗时</th>
                   <th className="p-3 text-left font-medium text-slate-600">错误信息</th>
@@ -550,6 +643,20 @@ export default function TestRunDetailPage() {
                       <td className="p-3 font-mono text-slate-700">{result.caseId}</td>
                       <td className="p-3 text-slate-700 max-w-xs truncate" title={result.caseName}>{result.caseName}</td>
                       <td className="p-3 text-slate-600">{result.module}</td>
+                      <td className="p-3 text-slate-600">
+                        {result.testCase?.qualityContract ? (
+                          <div className="max-w-[220px]">
+                            <div className="font-mono text-xs text-indigo-700">
+                              {result.testCase.qualityContract.code}
+                            </div>
+                            <div className="truncate text-xs" title={result.testCase.qualityContract.title}>
+                              {result.testCase.qualityContract.title}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
                       <td className="p-3">
                         <span className={`px-2 py-1 rounded text-xs font-semibold ${resultStatus.bg} ${resultStatus.text}`}>
                           {resultStatus.label}
@@ -650,6 +757,77 @@ function parseExecutionDetails(raw: string | null | undefined): Record<string, a
   }
 }
 
+type ContractPlannerSummary = {
+  planner?: string;
+  mode?: string;
+  note?: string;
+  selectedCaseIds: string[];
+  plannedContracts: Array<{
+    id: string;
+    code: string;
+    title: string;
+    module?: string;
+    level?: string;
+    score?: number;
+    reasons: string[];
+    caseIds: string[];
+  }>;
+};
+
+function parseContractPlannerSummary(raw: string | null | undefined): ContractPlannerSummary | null {
+  if (!raw) return null;
+  try {
+    const summary = JSON.parse(raw) as { contractPlanner?: unknown };
+    const planner = summary.contractPlanner;
+    if (!planner || typeof planner !== 'object') return null;
+    const obj = planner as Record<string, unknown>;
+    const selectedCaseIds = Array.isArray(obj.selectedCaseIds)
+      ? obj.selectedCaseIds.map((item) => String(item)).filter(Boolean)
+      : [];
+    const plannedContracts = Array.isArray(obj.plannedContracts)
+      ? obj.plannedContracts
+          .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+          .map((item) => ({
+            id: String(item.id || item.code || ''),
+            code: String(item.code || ''),
+            title: String(item.title || ''),
+            module: item.module ? String(item.module) : undefined,
+            level: item.level ? String(item.level) : undefined,
+            score: typeof item.score === 'number' ? item.score : undefined,
+            reasons: Array.isArray(item.reasons)
+              ? item.reasons.map((reason) => String(reason)).filter(Boolean)
+              : [],
+            caseIds: Array.isArray(item.caseIds)
+              ? item.caseIds.map((caseId) => String(caseId)).filter(Boolean)
+              : [],
+          }))
+          .filter((item) => item.code || item.title || item.caseIds.length > 0)
+      : [];
+
+    if (selectedCaseIds.length === 0 && plannedContracts.length === 0 && !obj.note) {
+      return null;
+    }
+
+    return {
+      planner: obj.planner ? String(obj.planner) : undefined,
+      mode: obj.mode ? String(obj.mode) : undefined,
+      note: obj.note ? String(obj.note) : undefined,
+      selectedCaseIds,
+      plannedContracts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatPlannerMode(mode?: string) {
+  if (mode === 'explicit_cases') return '显式选择用例';
+  if (mode === 'contract_linked_cases') return '契约关联用例';
+  if (mode === 'fallback_builtin') return '回退内置用例';
+  if (mode === 'multi_role_passthrough') return '多角色编排透传';
+  return mode || '契约规划';
+}
+
 function formatVerificationMethod(method: string) {
   if (method === 'code_review') return '代码走查';
   if (method === 'api_test') return '接口测试';
@@ -713,6 +891,7 @@ function ExecutionDetailsCard({
   const matchedTokens = Array.isArray(details.matchedTokens) ? details.matchedTokens : [];
   const fileHits = Array.isArray(details.fileHits) ? details.fileHits : [];
   const tokenHits = Array.isArray(details.tokenHits) ? details.tokenHits : [];
+  const codeSnippets = Array.isArray(details.codeSnippets) ? details.codeSnippets : [];
   const failedCaseIds = Array.isArray(details.failedCaseIds) ? details.failedCaseIds : [];
   const passedCaseIds = Array.isArray(details.passedCaseIds) ? details.passedCaseIds : [];
 
@@ -861,6 +1040,37 @@ function ExecutionDetailsCard({
                 {item}
               </span>
             ))}
+          </div>
+        </div>
+      )}
+
+      {codeSnippets.length > 0 && (
+        <div>
+          <div className="mb-1 font-medium text-slate-700">代码证据片段</div>
+          <div className="space-y-2">
+            {codeSnippets.map((item: any, index: number) => {
+              const tokens = Array.isArray(item?.tokens) ? item.tokens : [];
+              return (
+                <div key={`${item?.file || 'snippet'}-${item?.line || index}`} className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-medium text-slate-700">
+                      {String(item?.file || '-')}:{String(item?.line || '-')}
+                    </span>
+                    {tokens.slice(0, 6).map((token: string, tokenIndex: number) => (
+                      <span
+                        key={`${token}-${tokenIndex}`}
+                        className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700"
+                      >
+                        {token}
+                      </span>
+                    ))}
+                  </div>
+                  <pre className="mt-2 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2 text-xs leading-5 text-slate-700">
+                    {String(item?.snippet || '')}
+                  </pre>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

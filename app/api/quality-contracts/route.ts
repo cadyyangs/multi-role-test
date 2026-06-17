@@ -3,6 +3,7 @@
  */
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
+import { resolveQualityContractAutomationConfig } from '@/lib/quality-contract-test-cases';
 
 function normalizeMethods(input: unknown): string[] {
     if (!Array.isArray(input)) return [];
@@ -10,6 +11,12 @@ function normalizeMethods(input: unknown): string[] {
         .map((item) => String(item).trim())
         .filter(Boolean)
         .filter((value, index, arr) => arr.indexOf(value) === index);
+}
+
+function optionalString(input: unknown): string | null {
+    if (input === undefined || input === null) return null;
+    const value = String(input).trim();
+    return value ? value : null;
 }
 
 async function nextContractCode(): Promise<string> {
@@ -26,6 +33,32 @@ async function nextContractCode(): Promise<string> {
     return `QC-${String(max + 1).padStart(3, '0')}`;
 }
 
+async function resolveRequirementId(input: {
+    requirementId?: unknown;
+    requirementKey?: unknown;
+}): Promise<string | null> {
+    const id = optionalString(input.requirementId);
+    if (id) {
+        const item = await prisma.requirement.findFirst({
+            where: {
+                OR: [
+                    { id },
+                    { key: id },
+                ],
+            },
+            select: { id: true },
+        });
+        return item?.id ?? null;
+    }
+    const key = optionalString(input.requirementKey);
+    if (!key) return null;
+    const item = await prisma.requirement.findUnique({
+        where: { key },
+        select: { id: true },
+    });
+    return item?.id ?? null;
+}
+
 export async function GET(request: Request) {
     try {
         const { searchParams } = new URL(request.url);
@@ -37,6 +70,19 @@ export async function GET(request: Request) {
             orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
             take: 500,
             include: {
+                testCases: {
+                    orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
+                    take: 100,
+                    select: {
+                        id: true,
+                        caseId: true,
+                        title: true,
+                        priority: true,
+                    },
+                },
+                _count: {
+                    select: { testCases: true, executions: true },
+                },
                 executions: {
                     orderBy: { createdAt: 'desc' },
                     take: 1,
@@ -48,6 +94,14 @@ export async function GET(request: Request) {
                         runId: true,
                     },
                 },
+                requirement: {
+                    select: {
+                        id: true,
+                        key: true,
+                        title: true,
+                        source: true,
+                    },
+                },
             },
         });
 
@@ -55,6 +109,7 @@ export async function GET(request: Request) {
             list.map((item) => ({
                 ...item,
                 verificationMethods: JSON.parse(item.verificationMethods || '[]') as string[],
+                automationConfig: resolveQualityContractAutomationConfig(item),
             }))
         );
     } catch (e) {
@@ -72,6 +127,10 @@ export async function POST(request: Request) {
         const moduleVal = String(body.module || '').trim();
         const rule = String(body.rule || '').trim();
         const methods = normalizeMethods(body.verificationMethods);
+        const requirementId = await resolveRequirementId({
+            requirementId: body.requirementId,
+            requirementKey: body.requirementKey,
+        });
 
         if (!title || !moduleVal || !rule) {
             return NextResponse.json(
@@ -83,6 +142,7 @@ export async function POST(request: Request) {
         const created = await prisma.qualityContract.create({
             data: {
                 code,
+                requirementId,
                 title,
                 module: moduleVal,
                 level: String(body.level || 'P1'),
@@ -92,6 +152,14 @@ export async function POST(request: Request) {
                 boundaryHints: body.boundaryHints ? String(body.boundaryHints) : null,
                 source: body.source ? String(body.source) : null,
                 relatedDefects: body.relatedDefects ? String(body.relatedDefects) : null,
+                automationUiPath: optionalString(body.automationUiPath),
+                automationApiPath: optionalString(body.automationApiPath),
+                automationApiMethod: optionalString(body.automationApiMethod),
+                automationUiTextIncludes: optionalString(body.automationUiTextIncludes),
+                automationUiTextExcludes: optionalString(body.automationUiTextExcludes),
+                automationApiExpectStatus: optionalString(body.automationApiExpectStatus),
+                automationApiResponseIncludes: optionalString(body.automationApiResponseIncludes),
+                automationCodeRoots: optionalString(body.automationCodeRoots),
                 status: String(body.status || 'draft'),
                 isActive: body.isActive ?? true,
             },

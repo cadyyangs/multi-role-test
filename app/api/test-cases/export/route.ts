@@ -14,23 +14,37 @@ export async function GET(request: NextRequest) {
         const moduleFilter = searchParams.get('module');
         const platformFilter = searchParams.get('platform');
         const caseTypeFilter = searchParams.get('caseType');
+        const qualityContractId = searchParams.get('qualityContractId');
 
-        const where: Record<string, unknown> = {};
+        const where: any = {};
         if (ids) {
             where.id = { in: ids.split(',') };
         } else {
             if (moduleFilter) where.module = moduleFilter;
             if (platformFilter) where.platformNote = platformFilter;
             if (caseTypeFilter) where.caseType = caseTypeFilter;
+            if (qualityContractId) where.qualityContractId = qualityContractId;
         }
 
         const list = await prisma.testCase.findMany({
             where,
             orderBy: [{ module: 'asc' }, { caseId: 'asc' }],
             take: 2000,
+            include: {
+                qualityContract: {
+                    select: {
+                        code: true,
+                        title: true,
+                        level: true,
+                    },
+                },
+            },
         });
 
         const rows = list.map((c) => ({
+            质量契约: c.qualityContract
+                ? `${c.qualityContract.code} ${c.qualityContract.title}`
+                : '',
             '用例ID': c.caseId,
             模块: c.module,
             标题: c.title,
@@ -45,6 +59,7 @@ export async function GET(request: NextRequest) {
 
         const ws = XLSX.utils.json_to_sheet(rows);
         const colWidths = [
+            { wch: 32 },
             { wch: 25 },
             { wch: 12 },
             { wch: 50 },

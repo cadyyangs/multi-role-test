@@ -8,9 +8,12 @@ node_modules
 .DS_Store
 generated
 public/uploads
+.dump
+.tmp-*
 
 # TypeScript 增量编译缓存
 *.tsbuildinfo
 
 # Playwright 本地执行截图（按 runId 目录生成，勿入库）
 screenshots/
+tools_result/hermes-test/

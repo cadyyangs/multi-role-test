@@ -12,6 +12,27 @@ function normalizeMethods(input: unknown): string[] {
         .filter((value, index, arr) => arr.indexOf(value) === index);
 }
 
+function optionalString(input: unknown): string | null {
+    if (input === undefined || input === null) return null;
+    const value = String(input).trim();
+    return value ? value : null;
+}
+
+async function resolveRequirementId(input: unknown): Promise<string | null> {
+    const value = optionalString(input);
+    if (!value) return null;
+    const item = await prisma.requirement.findFirst({
+        where: {
+            OR: [
+                { id: value },
+                { key: value },
+            ],
+        },
+        select: { id: true },
+    });
+    return item?.id ?? null;
+}
+
 export async function PUT(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
@@ -38,8 +59,38 @@ export async function PUT(
         if (body.source !== undefined) {
             data.source = body.source ? String(body.source) : null;
         }
+        if (body.requirementId !== undefined) {
+            data.requirementId = await resolveRequirementId(body.requirementId);
+        }
+        if (body.requirementKey !== undefined) {
+            data.requirementId = await resolveRequirementId(body.requirementKey);
+        }
         if (body.relatedDefects !== undefined) {
             data.relatedDefects = body.relatedDefects ? String(body.relatedDefects) : null;
+        }
+        if (body.automationUiPath !== undefined) {
+            data.automationUiPath = optionalString(body.automationUiPath);
+        }
+        if (body.automationApiPath !== undefined) {
+            data.automationApiPath = optionalString(body.automationApiPath);
+        }
+        if (body.automationApiMethod !== undefined) {
+            data.automationApiMethod = optionalString(body.automationApiMethod);
+        }
+        if (body.automationUiTextIncludes !== undefined) {
+            data.automationUiTextIncludes = optionalString(body.automationUiTextIncludes);
+        }
+        if (body.automationUiTextExcludes !== undefined) {
+            data.automationUiTextExcludes = optionalString(body.automationUiTextExcludes);
+        }
+        if (body.automationApiExpectStatus !== undefined) {
+            data.automationApiExpectStatus = optionalString(body.automationApiExpectStatus);
+        }
+        if (body.automationApiResponseIncludes !== undefined) {
+            data.automationApiResponseIncludes = optionalString(body.automationApiResponseIncludes);
+        }
+        if (body.automationCodeRoots !== undefined) {
+            data.automationCodeRoots = optionalString(body.automationCodeRoots);
         }
         if (body.status !== undefined) data.status = String(body.status);
         if (body.isActive !== undefined) data.isActive = Boolean(body.isActive);
@@ -65,8 +116,50 @@ export async function DELETE(
 ) {
     try {
         const { id } = await params;
-        await prisma.qualityContract.delete({ where: { id } });
-        return NextResponse.json({ success: true });
+        const existing = await prisma.qualityContract.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                code: true,
+                title: true,
+                _count: {
+                    select: {
+                        testCases: true,
+                        executions: true,
+                    },
+                },
+            },
+        });
+
+        if (!existing) {
+            return NextResponse.json({ error: '质量契约不存在或已删除' }, { status: 404 });
+        }
+
+        const result = await prisma.$transaction(async (tx) => {
+            const unlinkedTestCases = await tx.testCase.updateMany({
+                where: { qualityContractId: id },
+                data: { qualityContractId: null },
+            });
+            const deletedExecutions = await tx.qualityContractExecution.deleteMany({
+                where: { contractId: id },
+            });
+            await tx.qualityContract.delete({ where: { id } });
+
+            return {
+                unlinkedTestCases: unlinkedTestCases.count,
+                deletedExecutions: deletedExecutions.count,
+            };
+        });
+
+        return NextResponse.json({
+            success: true,
+            deletedContract: {
+                id: existing.id,
+                code: existing.code,
+                title: existing.title,
+            },
+            ...result,
+        });
     } catch (e) {
         console.error('quality-contracts DELETE error', e);
         return NextResponse.json({ error: String(e) }, { status: 500 });

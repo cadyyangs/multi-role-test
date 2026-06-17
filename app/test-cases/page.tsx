@@ -20,7 +20,17 @@ type TestCase = {
     testData: string | null;
     expectedResult: string | null;
     platformNote: string | null;
+    qualityContractId: string | null;
+    qualityContract: QualityContractRef | null;
     createdAt: string;
+};
+
+type QualityContractRef = {
+    id: string;
+    code: string;
+    title: string;
+    module: string;
+    level: string;
 };
 
 export default function TestCasesPage() {
@@ -33,6 +43,8 @@ export default function TestCasesPage() {
     const [platformNotes, setPlatformNotes] = useState<string[]>([]);
     const [caseTypeFilter, setCaseTypeFilter] = useState('');
     const [caseTypes, setCaseTypes] = useState<string[]>([]);
+    const [contractFilter, setContractFilter] = useState('');
+    const [contracts, setContracts] = useState<QualityContractRef[]>([]);
     const [pasteOpen, setPasteOpen] = useState(false);
     const [pasteContent, setPasteContent] = useState('');
     const [importing, setImporting] = useState(false);
@@ -44,6 +56,7 @@ export default function TestCasesPage() {
     const richEditorRef = useRef<RichTextEditorHandle>(null);
     const [llmScope, setLlmScope] = useState('');
     const [llmPlatforms, setLlmPlatforms] = useState('');
+    const [llmContractId, setLlmContractId] = useState('');
     const [generating, setGenerating] = useState(false);
 
     const PAGE_SIZE = 20;
@@ -63,8 +76,11 @@ export default function TestCasesPage() {
         if (caseTypeFilter) {
             result = result.filter((c) => c.caseType === caseTypeFilter);
         }
+        if (contractFilter) {
+            result = result.filter((c) => c.qualityContractId === contractFilter);
+        }
         return result;
-    }, [list, moduleFilter, platformFilter, caseTypeFilter]);
+    }, [list, moduleFilter, platformFilter, caseTypeFilter, contractFilter]);
 
     const loadList = () => {
         return fetch('/api/test-cases')
@@ -91,15 +107,33 @@ export default function TestCasesPage() {
     }, []);
 
     useEffect(() => {
+        fetch('/api/quality-contracts')
+            .then((res) => res.json())
+            .then((data) => {
+                const arr = Array.isArray(data) ? data : [];
+                setContracts(
+                    arr.map((item: QualityContractRef) => ({
+                        id: item.id,
+                        code: item.code,
+                        title: item.title,
+                        module: item.module,
+                        level: item.level,
+                    })),
+                );
+            })
+            .catch(() => setContracts([]));
+    }, []);
+
+    useEffect(() => {
         const maxPage = Math.ceil(filteredList.length / PAGE_SIZE) || 1;
         if (currentPage > maxPage) setCurrentPage(1);
     }, [filteredList.length, currentPage]);
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [moduleFilter, platformFilter, caseTypeFilter]);
+    }, [moduleFilter, platformFilter, caseTypeFilter, contractFilter]);
 
-    const hasFilter = !!(moduleFilter || caseTypeFilter || platformFilter);
+    const hasFilter = !!(moduleFilter || caseTypeFilter || platformFilter || contractFilter);
 
     const formatDate = (iso: string) => {
         const d = new Date(iso);
@@ -186,6 +220,24 @@ export default function TestCasesPage() {
         router.push(`/test-runs/create?${params.toString()}`);
     };
 
+    const handleContractChange = async (id: string, qualityContractId: string) => {
+        try {
+            const res = await fetch(`/api/test-cases/${id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ qualityContractId: qualityContractId || null }),
+            });
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                alert(data.error || '更新质量契约失败');
+                return;
+            }
+            loadList();
+        } catch (e) {
+            alert('更新质量契约失败：' + String(e));
+        }
+    };
+
     const handleExportExcel = () => {
         const params = new URLSearchParams();
         if (selectedIds.size > 0) {
@@ -194,6 +246,7 @@ export default function TestCasesPage() {
             if (moduleFilter) params.set('module', moduleFilter);
             if (platformFilter) params.set('platform', platformFilter);
             if (caseTypeFilter) params.set('caseType', caseTypeFilter);
+            if (contractFilter) params.set('qualityContractId', contractFilter);
         }
         const qs = params.toString();
         const url = `/api/test-cases/export${qs ? `?${qs}` : ''}`;
@@ -232,6 +285,7 @@ export default function TestCasesPage() {
                     .split(/[,，、]/)
                     .map((p) => p.trim())
                     .filter(Boolean);
+            if (llmContractId) options.qualityContractId = llmContractId;
             options.needRequirementAnalysis = llmInputType === 'confluence' || images.length > 0;
 
             const res = await fetch('/api/test-cases/generate', {
@@ -247,6 +301,7 @@ export default function TestCasesPage() {
             }
             setLlmContent('');
             richEditorRef.current?.clear();
+            setLlmContractId('');
             loadList();
             alert(`已生成并导入 ${data.count ?? 0} 条用例`);
         } catch (e) {
@@ -347,6 +402,21 @@ export default function TestCasesPage() {
                                         className="input-base flex-1 py-1.5 text-sm"
                                     />
                                 </label>
+                                <label className="flex flex-1 min-w-[240px] items-center gap-2">
+                                    <span className="text-sm text-slate-600">归属契约</span>
+                                    <select
+                                        value={llmContractId}
+                                        onChange={(e) => setLlmContractId(e.target.value)}
+                                        className="input-base flex-1 py-1.5 text-sm"
+                                    >
+                                        <option value="">不关联</option>
+                                        {contracts.map((contract) => (
+                                            <option key={contract.id} value={contract.id}>
+                                                {contract.code} [{contract.level}] {contract.title}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                             </div>
                         </div>
                         <div className="flex gap-3">
@@ -363,6 +433,7 @@ export default function TestCasesPage() {
                                 onClick={() => {
                                     setLlmOpen(false);
                                     setLlmContent('');
+                                    setLlmContractId('');
                                     richEditorRef.current?.clear();
                                 }}
                                 className="btn-secondary"
@@ -468,12 +539,16 @@ export default function TestCasesPage() {
                     setModuleFilter={setModuleFilter}
                     caseTypeFilter={caseTypeFilter}
                     setCaseTypeFilter={setCaseTypeFilter}
+                    contractFilter={contractFilter}
+                    setContractFilter={setContractFilter}
                     platformNotes={platformNotes}
                     modules={modules}
                     caseTypes={caseTypes}
-                    hasFilter={!!(moduleFilter || caseTypeFilter || platformFilter)}
+                    contracts={contracts}
+                    hasFilter={!!(moduleFilter || caseTypeFilter || platformFilter || contractFilter)}
                     formatDate={formatDate}
                     handleDelete={handleDelete}
+                    handleContractChange={handleContractChange}
                 />
             )}
         </div>
@@ -497,12 +572,16 @@ function CaseTable({
     setModuleFilter,
     caseTypeFilter,
     setCaseTypeFilter,
+    contractFilter,
+    setContractFilter,
     platformNotes,
     modules,
     caseTypes,
+    contracts,
     hasFilter,
     formatDate,
     handleDelete,
+    handleContractChange,
 }: {
     filteredList: TestCase[];
     pageSize: number;
@@ -518,12 +597,16 @@ function CaseTable({
     setModuleFilter: (v: string) => void;
     caseTypeFilter: string;
     setCaseTypeFilter: (v: string) => void;
+    contractFilter: string;
+    setContractFilter: (v: string) => void;
     platformNotes: string[];
     modules: string[];
     caseTypes: string[];
+    contracts: QualityContractRef[];
     hasFilter: boolean;
     formatDate: (iso: string) => string;
     handleDelete: (id: string) => void;
+    handleContractChange: (id: string, qualityContractId: string) => void;
 }) {
     const totalPages = Math.ceil(filteredList.length / pageSize) || 1;
     const start = (currentPage - 1) * pageSize;
@@ -531,7 +614,7 @@ function CaseTable({
     const pageIds = pageList.map((c) => c.id);
     const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
 
-    const COL_COUNT = 9;
+    const COL_COUNT = 10;
 
     const platformOptions: FilterOption[] = [
         { value: '', label: '全部' },
@@ -545,6 +628,13 @@ function CaseTable({
         { value: '', label: '全部' },
         ...caseTypes.map((t) => ({ value: t, label: t })),
     ];
+    const contractOptions: FilterOption[] = [
+        { value: '', label: '全部' },
+        ...contracts.map((contract) => ({
+            value: contract.id,
+            label: `${contract.code} ${contract.title}`,
+        })),
+    ];
 
     return (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
@@ -553,7 +643,7 @@ function CaseTable({
                     <span>已筛选</span>
                     <button
                         type="button"
-                        onClick={() => { setPlatformFilter(''); setModuleFilter(''); setCaseTypeFilter(''); }}
+                        onClick={() => { setPlatformFilter(''); setModuleFilter(''); setCaseTypeFilter(''); setContractFilter(''); }}
                         className="underline hover:text-blue-900"
                     >
                         清除全部筛选
@@ -607,6 +697,14 @@ function CaseTable({
                                     onChange={setCaseTypeFilter}
                                 />
                             </th>
+                            <th className="p-3 text-left">
+                                <HeaderFilter
+                                    label="质量契约"
+                                    options={contractOptions}
+                                    value={contractFilter}
+                                    onChange={setContractFilter}
+                                />
+                            </th>
                             <th className="p-3 text-left font-medium text-slate-600">创建时间</th>
                             <th className="p-3 text-left font-medium text-slate-600">操作</th>
                         </tr>
@@ -638,6 +736,10 @@ function CaseTable({
                                         setExpandedCaseId((id) => (id === row.id ? null : row.id))
                                     }
                                     onDelete={() => handleDelete(row.id)}
+                                    contracts={contracts}
+                                    onContractChange={(qualityContractId) =>
+                                        handleContractChange(row.id, qualityContractId)
+                                    }
                                     formatDate={formatDate}
                                 />
                             ))
@@ -688,6 +790,8 @@ function CaseRow({
     onToggleSelect,
     onToggleExpand,
     onDelete,
+    contracts,
+    onContractChange,
     formatDate,
 }: {
     row: TestCase;
@@ -697,6 +801,8 @@ function CaseRow({
     onToggleSelect: (checked: boolean) => void;
     onToggleExpand: () => void;
     onDelete: () => void;
+    contracts: QualityContractRef[];
+    onContractChange: (qualityContractId: string) => void;
     formatDate: (iso: string) => string;
 }) {
     const priorityColor: Record<string, string> = {
@@ -737,6 +843,20 @@ function CaseRow({
                 <td className="p-3">
                     <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded text-xs">{row.caseType}</span>
                 </td>
+                <td className="p-3 text-slate-600">
+                    {row.qualityContract ? (
+                        <div className="max-w-[220px]">
+                            <div className="font-mono text-xs text-indigo-700">
+                                {row.qualityContract.code}
+                            </div>
+                            <div className="truncate text-xs" title={row.qualityContract.title}>
+                                {row.qualityContract.title}
+                            </div>
+                        </div>
+                    ) : (
+                        <span className="text-slate-300">—</span>
+                    )}
+                </td>
                 <td className="p-3 text-slate-500 whitespace-nowrap">{formatDate(row.createdAt)}</td>
                 <td className="p-3">
                     <div className="flex items-center gap-2">
@@ -761,6 +881,21 @@ function CaseRow({
                 <tr>
                     <td colSpan={colCount} className="bg-slate-50 border-t border-slate-200 px-6 py-4 text-sm">
                         <div className="space-y-3">
+                            <div>
+                                <div className="mb-1 font-medium text-slate-600">归属质量契约</div>
+                                <select
+                                    value={row.qualityContractId || ''}
+                                    onChange={(e) => onContractChange(e.target.value)}
+                                    className="input-base max-w-xl py-1.5 text-sm"
+                                >
+                                    <option value="">未关联</option>
+                                    {contracts.map((contract) => (
+                                        <option key={contract.id} value={contract.id}>
+                                            {contract.code} [{contract.level}] {contract.title}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
                             {row.precondition && (
                                 <div>
                                     <div className="mb-1 font-medium text-slate-600">前置条件</div>

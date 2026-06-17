@@ -8,6 +8,10 @@ import { PrismaClient } from '@/generated/prisma';
 import { sanitizeRunIdForFilePath } from '@/lib/test-run-id';
 import { parseCaseSourceFromSummary } from '@/lib/test-run-classify';
 import { taskDescriptionForInference } from '@/lib/task-description';
+import {
+  discoverFeatureRoute,
+  resolveFeatureRoute,
+} from '@/lib/feature-route-resolver';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -228,6 +232,15 @@ const JD_MODULE_PATH_OVERRIDES: Record<string, string> = {
   '批量操作:批量修改': '/items/update-preview',
 };
 
+const JD_MICRO_BULKMOD_BASE_URL =
+  process.env.PLAYWRIGHT_JD_MICRO_BULKMOD_BASE_URL?.trim().replace(/\/$/, '') ||
+  'https://micro-bulkmod-jingdong-dev.huanleguang.com';
+
+/** 京东批量修改微应用独立域名页面，不能使用 jingdong-dev 主站 base 拼接。 */
+const JD_MICRO_MODULE_PATH_OVERRIDES: Record<string, string> = {
+  '商品管理:规格图': `${JD_MICRO_BULKMOD_BASE_URL}/batch-update-spec-img`,
+};
+
 function effectivePlatformForPathInference(platform?: string | null): string | null {
   if (platform === 'jd' || platform === 'jd-micro') {
     return platform;
@@ -341,6 +354,12 @@ export function inferPathFromModuleAndCaseId(
 ): string | null {
   const plat = effectivePlatformForPathInference(platform);
   const pick = (key: string): string | undefined => {
+    if (plat === 'jd-micro') {
+      const microPath = JD_MICRO_MODULE_PATH_OVERRIDES[key];
+      if (microPath) {
+        return microPath;
+      }
+    }
     if (plat === 'jd' || plat === 'jd-micro') {
       const jdPath = JD_MODULE_PATH_OVERRIDES[key];
       if (jdPath) {
@@ -424,30 +443,425 @@ type RunnableCase = {
   run: (page: Page, baseUrl: string) => Promise<void>;
 };
 
+type AutomationSpec = {
+  type: 'ui' | 'api';
+  path: string;
+  method: string;
+  actions?: AutomationAction[];
+  jsonAssertions?: JsonAssertion[];
+  expectStatus?: number[];
+  expectStatusBelow?: number;
+  headers?: Record<string, string>;
+  body?: unknown;
+  responseIncludes?: string[];
+  textIncludes?: string[];
+  textExcludes?: string[];
+};
+
+type AutomationLevel = 'auto' | 'semi' | 'manual';
+
+type AutomationAction = {
+  type: string;
+  target?: string;
+  value?: string;
+};
+
+type JsonAssertion = {
+  path: string;
+  exists?: boolean;
+  equals?: unknown;
+  includes?: string;
+};
+
+function resolveAutomationTarget(baseUrl: string, pathOrUrl: string): string {
+  const base = baseUrl.replace(/\/$/, '');
+  return pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')
+    ? pathOrUrl
+    : `${base}${pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`}`;
+}
+
+function resolveAutomationFilePath(value: string): string {
+  if (path.isAbsolute(value)) {
+    return value;
+  }
+  return path.join(process.cwd(), value);
+}
+
 /**
  * 从 TestCase.steps 解析自动化路径（JSON）
- * 约定：{"automation":{"path":"/product/list"}} 或 {"path":"/product/list"}
- * path 可为相对路径（拼到 baseUrl）或完整 http(s) URL
+ * 约定：
+ * UI:  {"automation":{"path":"/product/list","textIncludes":["保存成功"]}} 或 {"path":"/product/list"}
+ * API: {"automation":{"type":"api","method":"GET","path":"/api/xxx","expectStatusBelow":500,"responseIncludes":["success"]}}
+ * path 可为相对路径（拼到 baseUrl）或完整 http(s) URL。
  */
-export function parseAutomationPathFromSteps(steps: string | null): string | null {
+export function parseAutomationSpecFromSteps(steps: string | null): AutomationSpec | null {
   if (!steps || !steps.trim()) {
     return null;
   }
   try {
     const o = JSON.parse(steps) as Record<string, unknown>;
-    if (o.automation && typeof o.automation === 'object' && o.automation !== null) {
-      const p = (o.automation as { path?: string }).path;
-      if (typeof p === 'string' && p.trim()) {
-        return p.trim();
-      }
+    if (!o || typeof o !== 'object' || Array.isArray(o)) {
+      return null;
     }
-    if (typeof o.path === 'string' && o.path.trim()) {
-      return o.path.trim();
+    const raw =
+      o.automation && typeof o.automation === 'object' && !Array.isArray(o.automation)
+        ? (o.automation as Record<string, unknown>)
+        : o;
+    const automationLevel =
+      typeof o.automationLevel === 'string' ? o.automationLevel.trim().toLowerCase() : '';
+    if (automationLevel === 'semi' || automationLevel === 'manual') {
+      return null;
     }
+    const pathValue =
+      typeof raw.path === 'string' && raw.path.trim()
+        ? raw.path.trim()
+        : typeof raw.url === 'string' && raw.url.trim()
+          ? raw.url.trim()
+          : '';
+    if (!pathValue) {
+      return null;
+    }
+    const method = typeof raw.method === 'string' && raw.method.trim()
+      ? raw.method.trim().toUpperCase()
+      : 'GET';
+    const rawType = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : '';
+    const expectedRaw =
+      Array.isArray(raw.expectStatus)
+        ? raw.expectStatus
+        : Array.isArray(raw.expectedStatus)
+          ? raw.expectedStatus
+          : Array.isArray(raw.expectedStatuses)
+            ? raw.expectedStatuses
+            : undefined;
+    const singleStatus =
+      typeof raw.expectStatus === 'number'
+        ? raw.expectStatus
+        : typeof raw.expectedStatus === 'number'
+          ? raw.expectedStatus
+          : undefined;
+    const expectStatus = expectedRaw
+      ? expectedRaw.map((item) => Number(item)).filter((item) => Number.isFinite(item))
+      : singleStatus !== undefined && Number.isFinite(singleStatus)
+        ? [singleStatus]
+        : undefined;
+    const headers =
+      raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)
+        ? Object.fromEntries(
+            Object.entries(raw.headers as Record<string, unknown>).map(([key, value]) => [
+              key,
+              String(value),
+            ]),
+          )
+        : undefined;
+    const responseIncludes = parseStringList(raw.responseIncludes);
+    const assertionText = parseAssertionText(raw.assertions);
+    const jsonAssertions = [
+      ...parseJsonAssertions(raw.jsonAssertions ?? raw.expectJson ?? raw.jsonIncludes),
+      ...parseJsonAssertions(raw.assertions),
+    ];
+    const textIncludes = [
+      ...parseStringList(raw.textIncludes ?? raw.expectText ?? raw.textContains),
+      ...assertionText.includes,
+    ];
+    const textExcludes = [
+      ...parseStringList(raw.textExcludes ?? raw.rejectText ?? raw.textNotIncludes),
+      ...assertionText.excludes,
+    ];
+    const expectStatusBelowRaw = raw.expectStatusBelow ?? raw.expectedStatusBelow;
+    const expectStatusBelow =
+      typeof expectStatusBelowRaw === 'number' && Number.isFinite(expectStatusBelowRaw)
+        ? expectStatusBelowRaw
+        : undefined;
+
+    return {
+      type: rawType === 'api' ? 'api' : 'ui',
+      path: pathValue,
+      method,
+      actions: parseAutomationActions(raw.actions),
+      jsonAssertions: jsonAssertions.length > 0 ? jsonAssertions : undefined,
+      expectStatus,
+      expectStatusBelow,
+      headers,
+      body: raw.body ?? raw.data,
+      responseIncludes: responseIncludes.length > 0 ? responseIncludes : undefined,
+      textIncludes: textIncludes.length > 0 ? Array.from(new Set(textIncludes)) : undefined,
+      textExcludes: textExcludes.length > 0 ? Array.from(new Set(textExcludes)) : undefined,
+    };
   } catch {
     return null;
   }
-  return null;
+}
+
+function parseAutomationLevelFromSteps(steps: string | null): AutomationLevel | null {
+  if (!steps || !steps.trim()) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(steps) as Record<string, unknown>;
+    const level = typeof parsed.automationLevel === 'string'
+      ? parsed.automationLevel.trim().toLowerCase()
+      : '';
+    if (level === 'auto' || level === 'semi' || level === 'manual') {
+      return level;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStringList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return Array.from(new Set(value.map((item) => String(item).trim()).filter(Boolean)));
+  }
+  if (typeof value !== 'string') {
+    return [];
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      trimmed
+        .split(/[\n;,|]/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+function parseAutomationActions(value: unknown): AutomationAction[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const actions = value
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => ({
+      type: String(item.type ?? item.action ?? '').trim().toLowerCase(),
+      target: typeof item.target === 'string'
+        ? item.target.trim()
+        : typeof item.selector === 'string'
+          ? item.selector.trim()
+          : undefined,
+      value: item.value == null ? undefined : String(item.value),
+    }))
+    .filter((item) => item.type);
+  return actions.length > 0 ? actions : undefined;
+}
+
+function parseAssertionText(value: unknown): { includes: string[]; excludes: string[] } {
+  if (!Array.isArray(value)) {
+    return { includes: [], excludes: [] };
+  }
+  const includes: string[] = [];
+  const excludes: string[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const assertion = item as Record<string, unknown>;
+    const type = String(assertion.type ?? assertion.assertion ?? '').trim().toLowerCase();
+    const text = String(assertion.value ?? assertion.text ?? '').trim();
+    if (!text) continue;
+    if (type === 'textexcludes' || type === 'nottext' || type === 'textnotincludes') {
+      excludes.push(text);
+    } else if (type === 'textincludes' || type === 'text' || type === 'expecttext' || type === 'visible') {
+      includes.push(text);
+    }
+  }
+  return {
+    includes: Array.from(new Set(includes)),
+    excludes: Array.from(new Set(excludes)),
+  };
+}
+
+function parseJsonAssertions(value: unknown): JsonAssertion[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => {
+      const pathValue = item.path ?? item.jsonPath ?? item.target;
+      const pathText = typeof pathValue === 'string' ? pathValue.trim() : '';
+      if (!pathText) return null;
+      return {
+        path: pathText,
+        ...(typeof item.exists === 'boolean' ? { exists: item.exists } : {}),
+        ...('equals' in item ? { equals: item.equals } : {}),
+        ...(item.includes != null ? { includes: String(item.includes) } : {}),
+      };
+    })
+    .filter((item): item is JsonAssertion => !!item);
+}
+
+function readJsonPath(input: unknown, pathText: string): unknown {
+  const segments = pathText
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  let current = input;
+  for (const segment of segments) {
+    if (current === null || current === undefined) {
+      return undefined;
+    }
+    if (Array.isArray(current)) {
+      current = current[Number(segment)];
+    } else if (typeof current === 'object') {
+      current = (current as Record<string, unknown>)[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+export function parseAutomationPathFromSteps(steps: string | null): string | null {
+  const spec = parseAutomationSpecFromSteps(steps);
+  return spec?.type === 'api' ? null : spec?.path ?? null;
+}
+
+async function runApiAutomation(page: Page, baseUrl: string, spec: AutomationSpec) {
+  const target = resolveAutomationTarget(baseUrl, spec.path);
+  const method = spec.method || 'GET';
+  if (method === 'DELETE' || /(\/delete|\/publish|\/pay|\/payment|\/auth)/i.test(target)) {
+    throw new Error(`已阻断高风险 API 自动化请求：${method} ${target}`);
+  }
+  const response = await page.request.fetch(target, {
+    method,
+    headers: spec.headers,
+    data: spec.body === undefined ? undefined : spec.body,
+    timeout: GOTO_TIMEOUT_MS,
+  });
+  const status = response.status();
+  const explicitStatusOk = spec.expectStatus?.length
+    ? spec.expectStatus.includes(status)
+    : true;
+  const statusBelowOk =
+    spec.expectStatusBelow === undefined ? status < 500 : status < spec.expectStatusBelow;
+  const statusOk = explicitStatusOk && statusBelowOk;
+
+  let text = '';
+  if (!statusOk || spec.responseIncludes?.length || spec.jsonAssertions?.length) {
+    text = await response.text().catch(() => '');
+  }
+
+  if (!statusOk) {
+    throw new Error(
+      `API ${method} ${target} 返回 ${status}，不满足期望状态。${text ? `\n响应片段：${text.slice(0, 500)}` : ''}`,
+    );
+  }
+
+  if (spec.responseIncludes?.length) {
+    const missing = spec.responseIncludes.filter((item) => !text.includes(item));
+    if (missing.length > 0) {
+      throw new Error(
+        `API ${method} ${target} 响应缺少期望内容：${missing.join('、')}`,
+      );
+    }
+  }
+
+  if (spec.jsonAssertions?.length) {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`API ${method} ${target} 响应不是有效 JSON，无法执行 JSON 字段断言。响应片段：${text.slice(0, 500)}`);
+    }
+    const failures: string[] = [];
+    for (const assertion of spec.jsonAssertions) {
+      const actual = readJsonPath(json, assertion.path);
+      if (assertion.exists === true && actual === undefined) {
+        failures.push(`${assertion.path} 不存在`);
+      }
+      if ('equals' in assertion && JSON.stringify(actual) !== JSON.stringify(assertion.equals)) {
+        failures.push(`${assertion.path} 期望 ${JSON.stringify(assertion.equals)}，实际 ${JSON.stringify(actual)}`);
+      }
+      if (assertion.includes !== undefined && !String(actual ?? '').includes(assertion.includes)) {
+        failures.push(`${assertion.path} 不包含 ${assertion.includes}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(`API ${method} ${target} JSON 断言失败：${failures.join('；')}`);
+    }
+  }
+}
+
+async function runUiAssertions(page: Page, target: string, spec: AutomationSpec) {
+  const includes = spec.textIncludes || [];
+  const excludes = spec.textExcludes || [];
+  if (includes.length === 0 && excludes.length === 0) {
+    return;
+  }
+
+  const bodyText = await page
+    .locator('body')
+    .innerText({ timeout: 5000 })
+    .catch(async () => page.content());
+
+  const missing = includes.filter((item) => !bodyText.includes(item));
+  if (missing.length > 0) {
+    throw new Error(`UI ${target} 页面缺少期望文案：${missing.join('、')}`);
+  }
+
+  const present = excludes.filter((item) => bodyText.includes(item));
+  if (present.length > 0) {
+    throw new Error(`UI ${target} 页面出现了不应出现的文案：${present.join('、')}`);
+  }
+}
+
+async function runUiAutomation(page: Page, target: string, spec: AutomationSpec) {
+  await page.goto(target, getGotoOptions());
+  await page.waitForTimeout(1500);
+
+  for (const action of spec.actions || []) {
+    const type = action.type.toLowerCase();
+    if (type === 'wait' || type === 'waitfortimeout') {
+      const ms = Number(action.value || 500);
+      await page.waitForTimeout(Number.isFinite(ms) ? Math.min(Math.max(ms, 0), 5000) : 500);
+      continue;
+    }
+    if (type === 'waitfortext') {
+      const text = action.value || action.target;
+      if (!text) throw new Error('UI 自动化步骤 waitForText 缺少 value/target');
+      await page.getByText(text, { exact: false }).first().waitFor({ timeout: 5000 });
+      continue;
+    }
+    if (!action.target) {
+      throw new Error(`UI 自动化步骤 ${type} 缺少 target`);
+    }
+
+    const locator = page.locator(action.target).first();
+    if (type === 'click') {
+      if (/(支付|授权|发布|删除|确认提交|最终提交)/.test(action.target)) {
+        throw new Error(`已阻断高风险点击动作：${action.target}`);
+      }
+      await locator.click({ timeout: 5000 });
+    } else if (type === 'fill' || type === 'input') {
+      await locator.fill(action.value ?? '', { timeout: 5000 });
+    } else if (type === 'upload' || type === 'setinputfiles') {
+      if (!action.value) {
+        throw new Error('UI 自动化步骤 upload 缺少 value 文件路径');
+      }
+      const filePath = resolveAutomationFilePath(action.value);
+      if (!fs.existsSync(filePath)) {
+        throw new Error(`上传文件不存在：${filePath}。请使用真实测试文件路径，或将该用例标记为 semi/manual。`);
+      }
+      await locator.setInputFiles(filePath, { timeout: 5000 });
+    } else if (type === 'select' || type === 'selectoption') {
+      await locator.selectOption(action.value ?? '', { timeout: 5000 });
+    } else if (type === 'check') {
+      await locator.check({ timeout: 5000 });
+    } else if (type === 'uncheck') {
+      await locator.uncheck({ timeout: 5000 });
+    } else if (type === 'press') {
+      await locator.press(action.value ?? 'Enter', { timeout: 5000 });
+    } else {
+      throw new Error(`暂不支持的 UI 自动化步骤：${type}`);
+    }
+  }
+
+  await runUiAssertions(page, target, spec);
 }
 
 function builtinToRunnable(key: keyof typeof TEST_CASES): RunnableCase {
@@ -502,8 +916,68 @@ async function buildRunnableCases(
       out.push(builtinToRunnable(caseId as keyof typeof TEST_CASES));
       continue;
     }
-    const automationPath = parseAutomationPathFromSteps(row.steps ?? null);
+    if (row.caseId.toUpperCase().includes('-CODE-') || row.caseType.includes('代码')) {
+      skippedResults.push({
+        caseId: row.caseId,
+        caseName: row.title,
+        module: row.module,
+        status: 'skipped',
+        durationMs: 0,
+        errorMessage:
+          '代码走查用例不进入 Playwright 页面/API 执行，已交由质量契约 code_review 执行器聚合代码证据。',
+      });
+      continue;
+    }
+    const automationLevel = parseAutomationLevelFromSteps(row.steps ?? null);
+    if (automationLevel === 'semi' || automationLevel === 'manual') {
+      skippedResults.push({
+        caseId: row.caseId,
+        caseName: row.title,
+        module: row.module,
+        status: 'skipped',
+        durationMs: 0,
+        errorMessage:
+          automationLevel === 'semi'
+            ? '该用例标记为半自动，需要人工确认或交由探索式 Agent 执行，已跳过 Playwright 自动执行。'
+            : '该用例标记为人工执行或包含高风险动作，已跳过 Playwright 自动执行。',
+      });
+      continue;
+    }
+    const automationSpec = parseAutomationSpecFromSteps(row.steps ?? null);
+    const featureRoute = await resolveFeatureRoute({
+      platform: config.platform ?? null,
+      module: row.module,
+      caseId: row.caseId,
+      title: row.title,
+      taskName: config.taskName,
+    });
+    const fallbackApiSpec =
+      !automationSpec &&
+      (row.module.toLowerCase() === 'api' ||
+        row.caseId.toUpperCase().includes('-API-') ||
+        row.caseType.includes('接口'))
+        ? ({
+            type: 'api',
+            path: '/',
+            method: 'GET',
+            expectStatusBelow: 500,
+          } satisfies AutomationSpec)
+        : null;
+    const effectiveSpec = automationSpec || fallbackApiSpec;
+    if (effectiveSpec?.type === 'api') {
+      out.push({
+        caseId: row.caseId,
+        caseName: row.title,
+        module: row.module,
+        run: async (page, baseUrl) => {
+          await runApiAutomation(page, baseUrl, effectiveSpec);
+        },
+      });
+      continue;
+    }
+    const automationPath = effectiveSpec?.path ?? null;
     const resolvedPath =
+      featureRoute?.url ||
       automationPath ||
       inferPathFromModuleAndCaseId(row.module, row.caseId, config.platform ?? null);
     if (resolvedPath) {
@@ -512,25 +986,37 @@ async function buildRunnableCases(
         caseName: row.title,
         module: row.module,
         run: async (page, baseUrl) => {
-          const base = baseUrl.replace(/\/$/, '');
-          const target =
-            resolvedPath.startsWith('http://') || resolvedPath.startsWith('https://')
-              ? resolvedPath
-              : `${base}${resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`}`;
-          await page.goto(target, getGotoOptions());
-          await page.waitForTimeout(1500);
+          const target = resolveAutomationTarget(baseUrl, resolvedPath);
+          if (effectiveSpec) {
+            await runUiAutomation(page, target, { ...effectiveSpec, path: resolvedPath });
+          } else {
+            await page.goto(target, getGotoOptions());
+            await page.waitForTimeout(1500);
+          }
         },
       });
       continue;
     }
-    skippedResults.push({
+    out.push({
       caseId: row.caseId,
       caseName: row.title,
       module: row.module,
-      status: 'skipped',
-      durationMs: 0,
-      errorMessage:
-        `模块「${row.module}」未在 MODULE_PATH_MAP 中配置路径，且 steps 无 automation JSON；请在映射表中补充或在 steps 中配置 {"automation":{"path":"/xxx"}}`,
+      run: async (page, baseUrl) => {
+        const discovered = await discoverFeatureRoute(page, baseUrl, {
+          platform: config.platform ?? null,
+          module: row.module,
+          caseId: row.caseId,
+          title: row.title,
+          taskName: config.taskName,
+        });
+        if (!discovered) {
+          throw new Error(
+            `未能自动发现模块「${row.module}」用例「${row.caseId}」对应页面，请补充功能路由知识库或在 steps.automation.path 中指定地址。`,
+          );
+        }
+        await page.goto(discovered.url, getGotoOptions());
+        await page.waitForTimeout(1500);
+      },
     });
   }
   return { runnables: out, skippedResults };
@@ -710,8 +1196,8 @@ function selectTestCases(testType: string): Array<keyof typeof TEST_CASES> {
   
   switch (testType) {
     case 'api':
-      // API 测试可以返回空或者特定的 API 测试用例
-      return ['HOME-001'];
+      // API 类型只执行库内可执行接口用例；没有选中/规划到用例时不再混跑 UI 冒烟。
+      return [];
     case 'all':
       return allCases;
     case 'ui':

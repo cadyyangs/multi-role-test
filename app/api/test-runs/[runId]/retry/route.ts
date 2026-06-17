@@ -81,6 +81,7 @@ export async function POST(
         await prisma.testRun.create({
             data: {
                 runId: newRunId,
+                requirementId: originalRun.requirementId,
                 platform: resolvedPlatform,
                 taskName: originalRun.taskName,
                 taskDescription: originalRun.taskDescription,
@@ -91,6 +92,7 @@ export async function POST(
                 startTime: new Date(),
                 summary: JSON.stringify({
                     caseSource,
+                    requirementId: originalRun.requirementId,
                     ...(originalRun.testType === 'all' && caseSource === 'builtin'
                         ? { builtinFullSuite: true }
                         : {}),
@@ -99,18 +101,20 @@ export async function POST(
             },
         });
 
-        runTestsAsync(
-            newRunId,
-            resolvedPlatform,
-            originalRun.taskName,
-            originalRun.taskDescription ?? null,
-            originalRun.environment,
-            originalRun.testType,
-            caseIds.length > 0 ? caseIds : undefined,
-            caseSource,
-            authToken,
-            prevMultiUrl ?? undefined,
-        ).catch(console.error);
+        setTimeout(() => {
+            runTestsAsync(
+                newRunId,
+                resolvedPlatform,
+                originalRun.taskName,
+                originalRun.taskDescription ?? null,
+                originalRun.environment,
+                originalRun.testType,
+                caseIds.length > 0 ? caseIds : undefined,
+                caseSource,
+                authToken,
+                prevMultiUrl ?? undefined,
+            ).catch(console.error);
+        }, 0);
 
         return NextResponse.json({
             success: true,

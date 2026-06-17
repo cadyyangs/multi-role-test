@@ -133,6 +133,60 @@ function parseResultsFromDir(resultsDir: string): TestResult[] {
     return out;
 }
 
+async function persistParsedResults(runId: string, resultsDir: string): Promise<TestResult[]> {
+    const parsed = parseResultsFromDir(resultsDir);
+    const results: TestResult[] = [];
+    for (const r of parsed) {
+        results.push(r);
+        await persistOneResult(runId, r);
+    }
+    return results;
+}
+
+function tailText(value: unknown, maxLength = 4000): string {
+    if (!value) return '';
+    const text = Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+    return text.length > maxLength ? text.slice(-maxLength) : text;
+}
+
+function prepareOrchestrateScriptForNode(orchestrateScript: string, reqDir: string): string {
+    let raw = fs.readFileSync(orchestrateScript, 'utf8');
+    if (raw.charCodeAt(0) === 0xfeff) {
+        raw = raw.slice(1);
+    }
+    const firstLineEnd = raw.indexOf('\n');
+    const firstLine = firstLineEnd >= 0 ? raw.slice(0, firstLineEnd) : raw;
+    if (firstLine.startsWith('#!') || !firstLine.includes('#!')) {
+        return orchestrateScript;
+    }
+
+    const shebangIndex = firstLine.indexOf('#!');
+    const fixed = raw.slice(shebangIndex);
+    const sanitizedScript = path.join(reqDir, 'orchestrate.sanitized.js');
+    fs.writeFileSync(sanitizedScript, fixed, 'utf8');
+    console.warn(
+        `[multi-role-test] 检测到编排脚本首行被污染，已使用临时修正版：${sanitizedScript}`,
+    );
+    return sanitizedScript;
+}
+
+function clearPreviousResultFiles(workDir: string): void {
+    [
+        path.join(workDir, 'test-results.json'),
+        path.join(workDir, 'api-test-results.json'),
+        path.join(workDir, 'results', 'test-results.json'),
+        path.join(workDir, 'results', 'api-test-results.json'),
+    ].forEach((file) => {
+        try {
+            if (fs.existsSync(file)) {
+                fs.rmSync(file);
+            }
+        } catch (error) {
+            console.warn(`[multi-role-test] 清理旧结果失败：${file}`, error);
+        }
+    });
+}
+
 /**
  * 执行 multi-role-test 编排脚本，落库各条 TestResult 并返回
  */
@@ -182,39 +236,58 @@ export async function executeMultiRoleOrchestrator(
     const envArg =
         envMap[(config.environment || 'dev').toLowerCase()] || config.environment || 'dev';
     const types = process.env.MULTI_ROLE_ORCHESTRATE_TEST_TYPES?.trim() || 'ui';
-    const argv = [orchestrateScript, '-r', reqPath, '-e', envArg, '-t', types];
+    const executableScript = prepareOrchestrateScriptForNode(orchestrateScript, reqDir);
+    const argv = [executableScript, '-r', reqPath, '-e', envArg, '-t', types];
+    clearPreviousResultFiles(workDir);
 
     console.log(`🎭 multi-role-test 编排（OpenClaw）`);
     console.log(`   node ${argv.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
     console.log(`   工作目录：${workDir}`);
 
     try {
-        execFileSync(process.execPath, argv, {
+        const output = execFileSync(process.execPath, argv, {
             cwd: workDir,
-            stdio: 'inherit',
+            encoding: 'utf8',
+            maxBuffer: Number(process.env.MULTI_ROLE_ORCHESTRATE_MAX_BUFFER) || 20 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
             timeout: Number(process.env.MULTI_ROLE_ORCHESTRATE_TIMEOUT_MS) || 600000,
-            env: { ...process.env, HOME: process.env.HOME || os.homedir() },
+            env: {
+                ...process.env,
+                HOME: process.env.HOME || os.homedir(),
+                MULTI_ROLE_STAGE3_RUNNER: process.env.MULTI_ROLE_STAGE3_RUNNER || 'shell',
+            },
         });
+        if (output?.trim()) {
+            console.log(output);
+        }
     } catch (e) {
         const base = e instanceof Error ? e.message : String(e);
-        const err = e as NodeJS.ErrnoException & { stderr?: Buffer; status?: number };
-        const extra =
-            err.stderr && err.stderr.length
-                ? `\nstderr:\n${err.stderr.toString('utf8').slice(0, 4000)}`
-                : err.status != null
-                  ? `\nexitCode: ${err.status}`
-                  : '';
-        throw new Error(`multi-role-test 编排进程失败：${base}${extra}`);
+        const err = e as NodeJS.ErrnoException & {
+            stderr?: Buffer | string;
+            stdout?: Buffer | string;
+            status?: number;
+        };
+        const stderr = tailText(err.stderr);
+        const stdout = tailText(err.stdout);
+        const extra = [
+            err.status != null ? `exitCode: ${err.status}` : '',
+            stdout ? `stdout:\n${stdout}` : '',
+            stderr ? `stderr:\n${stderr}` : '',
+        ].filter(Boolean).join('\n');
+
+        const recovered = await persistParsedResults(config.runId, path.join(workDir, 'results'));
+        if (recovered.length > 0) {
+            console.warn(
+                `[multi-role-test] 编排退出码非 0，但已解析到 ${recovered.length} 条测试结果，继续按结果落库。`,
+            );
+            return recovered;
+        }
+
+        throw new Error(`multi-role-test 编排进程失败：${base}${extra ? `\n${extra}` : ''}`);
     }
 
     const resultsDir = path.join(workDir, 'results');
-    const parsed = parseResultsFromDir(resultsDir);
-    const results: TestResult[] = [];
-
-    for (const r of parsed) {
-        results.push(r);
-        await persistOneResult(config.runId, r);
-    }
+    const results = await persistParsedResults(config.runId, resultsDir);
 
     if (results.length === 0) {
         const fallback: TestResult = {

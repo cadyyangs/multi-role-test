@@ -28,10 +28,12 @@ export default async function ReleaseDecisionsPage({
         scope?: string;
         sync?: string;
         pingcodeDays?: string;
+        requirementId?: string;
     };
 }) {
     const environment = searchParams?.environment?.trim() || '';
     const q = searchParams?.q?.trim() || '';
+    const requirementId = searchParams?.requirementId?.trim() || '';
     const sync = searchParams?.sync?.trim() === '1';
     const pingcodeDaysRaw = searchParams?.pingcodeDays?.trim() || '120';
     const pingcodeDays = Number.isFinite(Number(pingcodeDaysRaw))
@@ -44,36 +46,53 @@ export default async function ReleaseDecisionsPage({
         ? await syncPingCodeDefectStatuses({ days: pingcodeDays })
         : null;
 
-    const runs = await prisma.testRun.findMany({
-        where: {
-            ...(environment ? { environment } : {}),
-            ...(q
-                ? {
-                      OR: [
-                          { runId: { contains: q } },
-                          { taskName: { contains: q } },
-                          { taskDescription: { contains: q } },
-                      ],
-                  }
-                : {}),
-        },
-        orderBy: { startTime: 'desc' },
-        take: scope,
-        include: {
-            contractExecutions: {
-                orderBy: { createdAt: 'desc' },
-                include: {
-                    contract: {
-                        select: {
-                            code: true,
-                            title: true,
-                            module: true,
+    const [selectedRequirement, runs] = await Promise.all([
+        requirementId
+            ? prisma.requirement.findUnique({
+                  where: { id: requirementId },
+                  select: { id: true, key: true, title: true, source: true },
+              })
+            : Promise.resolve(null),
+        prisma.testRun.findMany({
+            where: {
+                ...(requirementId ? { requirementId } : {}),
+                ...(environment ? { environment } : {}),
+                ...(q
+                    ? {
+                          OR: [
+                              { runId: { contains: q } },
+                              { taskName: { contains: q } },
+                              { taskDescription: { contains: q } },
+                          ],
+                      }
+                    : {}),
+            },
+            orderBy: { startTime: 'desc' },
+            take: scope,
+            include: {
+                requirement: {
+                    select: {
+                        id: true,
+                        key: true,
+                        title: true,
+                        source: true,
+                    },
+                },
+                contractExecutions: {
+                    orderBy: { createdAt: 'desc' },
+                    include: {
+                        contract: {
+                            select: {
+                                code: true,
+                                title: true,
+                                module: true,
+                            },
                         },
                     },
                 },
             },
-        },
-    });
+        }),
+    ]);
 
     const relevantRuns = runs.filter((run) => run.contractExecutions.length > 0);
     const allExecutions = relevantRuns.flatMap((run) => run.contractExecutions);
@@ -95,9 +114,12 @@ export default async function ReleaseDecisionsPage({
         (item) => item.reviewStatus === 'pending' && item.conclusion === 'uncertain'
     );
 
-    let overallDecision: DecisionStatus = 'GO';
+    let overallDecision: DecisionStatus = relevantRuns.length === 0 ? 'NEEDS_REVIEW' : 'GO';
     const rationale: string[] = [];
 
+    if (relevantRuns.length === 0) {
+        rationale.push('当前范围还没有契约验证报告，不能给出 Go 结论。');
+    }
     if (activeConfirmedBugs.length > 0) {
         overallDecision = 'NO_GO';
         rationale.push(`存在 ${activeConfirmedBugs.length} 条已确认且尚未闭环的缺陷。`);
@@ -150,15 +172,18 @@ export default async function ReleaseDecisionsPage({
     });
 
     return (
-        <div className="space-y-8">
+        <div className="space-y-6">
             <div>
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">发版决策中心</h1>
                 <p className="mt-1 text-slate-600">
-                    聚合契约执行状态和人工处理结果，输出透明的 Go / No-Go 建议。
+                    {selectedRequirement
+                        ? `需求 ${selectedRequirement.key}：${selectedRequirement.title}`
+                        : '聚合契约执行状态和人工处理结果，输出透明的 Go / No-Go 建议。'}
                 </p>
             </div>
 
-            <form className="card grid gap-4 p-5 md:grid-cols-[180px_minmax(0,1fr)_160px_auto] md:items-end">
+            <form className="card grid gap-3 p-4 md:grid-cols-[160px_minmax(0,1fr)_140px_auto] md:items-end">
+                {requirementId && <input type="hidden" name="requirementId" value={requirementId} />}
                 <label className="block">
                     <span className="text-sm font-medium text-slate-700">环境</span>
                     <select
@@ -201,15 +226,24 @@ export default async function ReleaseDecisionsPage({
                     <button type="submit" className="btn-primary">
                         应用筛选
                     </button>
-                    <Link href="/release-decisions" className="btn-secondary">
+                    <Link
+                        href={requirementId ? `/release-decisions?requirementId=${encodeURIComponent(requirementId)}` : '/release-decisions'}
+                        className="btn-secondary"
+                    >
                         重置
                     </Link>
                 </div>
             </form>
 
-            <section className="card p-5">
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-                    <div>
+            <details className="card p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-slate-900">
+                    发版前同步 PingCode
+                    <span className="ml-2 text-xs font-normal text-slate-500">
+                        按已关联缺陷单号回流最新状态
+                    </span>
+                </summary>
+                <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                    <div className="min-w-0 flex-1">
                         <h2 className="text-base font-semibold text-slate-900">发版前同步 PingCode</h2>
                         <p className="mt-1 text-sm text-slate-500">
                             用已关联缺陷单号拉取 PingCode 最新状态，再重新计算当前页面的发版建议。
@@ -225,6 +259,7 @@ export default async function ReleaseDecisionsPage({
                     </div>
                     <form className="flex flex-wrap items-end gap-3">
                         <input type="hidden" name="environment" value={environment} />
+                        <input type="hidden" name="requirementId" value={requirementId} />
                         <input type="hidden" name="q" value={q} />
                         <input type="hidden" name="scope" value={String(scope)} />
                         <input type="hidden" name="sync" value="1" />
@@ -246,14 +281,14 @@ export default async function ReleaseDecisionsPage({
                         </button>
                     </form>
                 </div>
-            </section>
+            </details>
 
-            <section className={`rounded-2xl border p-6 ${decisionClass(overallDecision)}`}>
-                <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+            <section className={`rounded-lg border p-5 ${decisionClass(overallDecision)}`}>
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                     <div>
-                        <p className="text-xs font-medium uppercase tracking-[0.2em]">Release Decision</p>
-                        <h2 className="mt-2 text-3xl font-bold">{decisionText(overallDecision)}</h2>
-                        <div className="mt-4 space-y-2 text-sm">
+                        <p className="text-xs font-medium uppercase tracking-wide">Release Decision</p>
+                        <h2 className="mt-1 text-2xl font-bold">{decisionText(overallDecision)}</h2>
+                        <div className="mt-3 space-y-1 text-sm">
                             {rationale.map((item, index) => (
                                 <p key={`${item}-${index}`}>{item}</p>
                             ))}
@@ -269,27 +304,6 @@ export default async function ReleaseDecisionsPage({
                 </div>
             </section>
 
-            <section className="grid gap-4 md:grid-cols-3">
-                <DecisionSignal
-                    title="阻塞项"
-                    value={activeConfirmedBugs.length}
-                    desc="已确认且尚未修复/关闭的契约缺陷"
-                    tone="red"
-                />
-                <DecisionSignal
-                    title="待审失败"
-                    value={pendingFails.length}
-                    desc="失败但还没有人工结论"
-                    tone="amber"
-                />
-                <DecisionSignal
-                    title="待确认"
-                    value={pendingUncertain.length}
-                    desc="需要继续确认的执行结果"
-                    tone="sky"
-                />
-            </section>
-
             <section className="space-y-4">
                 <div>
                     <h2 className="text-lg font-semibold text-slate-900">最近报告</h2>
@@ -298,33 +312,57 @@ export default async function ReleaseDecisionsPage({
                     </p>
                 </div>
                 {latestRuns.length === 0 ? (
-                    <div className="card p-6 text-sm text-slate-500">还没有可以参与发版决策的契约报告。</div>
+                    <div className="card p-4 text-sm text-slate-500">还没有可以参与发版决策的契约报告。</div>
                 ) : (
-                    <div className="space-y-4">
+                    <div className="space-y-3">
                         {latestRuns.map((run) => (
-                            <div key={run.id} className="card p-6">
+                            <div key={run.id} className="card p-4">
                                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                                     <div className="min-w-0 flex-1">
                                         <div className="mb-2 flex flex-wrap items-center gap-2">
                                             <span className="badge-slate">{run.runId}</span>
+                                            {run.requirement && (
+                                                <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-700">
+                                                    {run.requirement.key}
+                                                </span>
+                                            )}
                                             <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${decisionClass(run.decision)}`}>
                                                 {decisionText(run.decision)}
                                             </span>
                                             <span className="badge-slate">{run.environment}</span>
                                             <span className="badge-slate">{run.testType}</span>
+                                            <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
+                                                Bug {run.confirmedCount}
+                                            </span>
+                                            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">
+                                                待处理 {run.pendingCount}
+                                            </span>
+                                            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+                                                已修复 {run.resolvedCount}
+                                            </span>
                                         </div>
                                         <h3 className="text-lg font-semibold text-slate-900">
                                             {run.taskName || '未命名任务'}
                                         </h3>
+                                        {run.requirement && (
+                                            <p className="mt-1 truncate text-sm text-violet-700">
+                                                需求：{run.requirement.title}
+                                            </p>
+                                        )}
                                         <p className="mt-1 text-sm text-slate-500">
                                             {new Date(run.startTime).toLocaleString('zh-CN')}
                                         </p>
-                                        <div className="mt-4 grid gap-4 md:grid-cols-4">
-                                            <MiniStat label="确认 Bug" value={run.confirmedCount} tone="red" />
-                                            <MiniStat label="已修复" value={run.resolvedCount} tone="green" />
-                                            <MiniStat label="失败项" value={run.failedCount} tone="red" />
-                                            <MiniStat label="待处理" value={run.pendingCount} tone="sky" />
-                                        </div>
+                                        <details className="mt-3">
+                                            <summary className="cursor-pointer text-xs font-medium text-slate-500">
+                                                展开指标
+                                            </summary>
+                                            <div className="mt-3 grid gap-3 md:grid-cols-4">
+                                                <MiniStat label="确认 Bug" value={run.confirmedCount} tone="red" />
+                                                <MiniStat label="已修复" value={run.resolvedCount} tone="green" />
+                                                <MiniStat label="失败项" value={run.failedCount} tone="red" />
+                                                <MiniStat label="待处理" value={run.pendingCount} tone="sky" />
+                                            </div>
+                                        </details>
                                     </div>
                                     <div className="shrink-0">
                                         <Link href={`/test-runs/${encodeURIComponent(run.runId)}`} className="btn-secondary">
@@ -343,35 +381,9 @@ export default async function ReleaseDecisionsPage({
 
 function DecisionMetric({ label, value }: { label: string; value: number }) {
     return (
-        <div className="rounded-xl border border-white/50 bg-white/50 p-4">
+        <div className="rounded-lg border border-white/50 bg-white/50 p-4">
             <div className="text-xs opacity-70">{label}</div>
             <div className="mt-1 text-2xl font-semibold">{value}</div>
-        </div>
-    );
-}
-
-function DecisionSignal({
-    title,
-    value,
-    desc,
-    tone,
-}: {
-    title: string;
-    value: number;
-    desc: string;
-    tone: 'red' | 'amber' | 'sky';
-}) {
-    const toneMap = {
-        red: 'border-red-200 bg-red-50 text-red-800',
-        amber: 'border-amber-200 bg-amber-50 text-amber-800',
-        sky: 'border-sky-200 bg-sky-50 text-sky-800',
-    } as const;
-
-    return (
-        <div className={`rounded-2xl border p-5 ${toneMap[tone]}`}>
-            <div className="text-sm font-medium">{title}</div>
-            <div className="mt-2 text-3xl font-bold">{value}</div>
-            <div className="mt-2 text-sm opacity-80">{desc}</div>
         </div>
     );
 }
@@ -393,7 +405,7 @@ function MiniStat({
     } as const;
 
     return (
-        <div className={`rounded-xl border p-4 ${toneMap[tone]}`}>
+        <div className={`rounded-lg border p-4 ${toneMap[tone]}`}>
             <div className="text-xs">{label}</div>
             <div className="mt-1 text-xl font-semibold">{value}</div>
         </div>

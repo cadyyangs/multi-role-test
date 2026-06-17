@@ -29,6 +29,9 @@ export const ENVIRONMENTS: FilterOption[] = [
 /** 与 Prisma / API 约定的 multi-role-test：本机 OpenClaw orchestrate.js 编排，非内置 Chromium 用例循环 */
 export const MULTI_ROLE_TEST_TYPE_VALUE = 'multi_role_test';
 
+/** Hermes 浏览器探索式测试模式 */
+export const HERMES_BROWSER_TEST_TYPE_VALUE = 'hermes-browser';
+
 /**
  * 是否为 multi-role-test 类型（由 lib/multi-role-orchestrator 调用 OpenClaw 工作区）
  */
@@ -44,6 +47,8 @@ export const TEST_TYPES: FilterOption[] = [
     { value: 'all', label: 'all（内置全量）' },
     /** OpenClaw multi-role-test 编排（orchestrate.js），任务写入临时需求文件 */
     { value: MULTI_ROLE_TEST_TYPE_VALUE, label: 'multi-role-test（OpenClaw 编排）' },
+    /** AI 驱动的浏览器探索式测试 */
+    { value: HERMES_BROWSER_TEST_TYPE_VALUE, label: 'Hermes 浏览器（AI 探索式）' },
 ];
 
 /** 状态选项（不含"全部"占位项） */

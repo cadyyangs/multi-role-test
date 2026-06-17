@@ -15,6 +15,12 @@ interface TestRun {
     runId: string;
     platform: string | null;
     taskName: string | null;
+    requirement: {
+        id: string;
+        key: string;
+        title: string;
+        source: string | null;
+    } | null;
     environment: string;
     testType: string;
     status: string;
@@ -261,7 +267,14 @@ export default function TestRunsPage() {
                                                     {getPlatformName(run.platform)}
                                                 </span>
                                             </td>
-                                            <td className="p-3 text-slate-700">{run.taskName || '-'}</td>
+                                            <td className="p-3 text-slate-700">
+                                                <div>{run.taskName || '-'}</div>
+                                                {run.requirement && (
+                                                    <div className="mt-1 text-xs text-violet-700">
+                                                        {run.requirement.key} · {run.requirement.title}
+                                                    </div>
+                                                )}
+                                            </td>
                                             <td className="p-3 text-slate-600 whitespace-nowrap">{new Date(run.startTime).toLocaleString('zh-CN')}</td>
                                             <td className="p-3">
                                                 <span className={`px-2 py-1 rounded text-xs ${

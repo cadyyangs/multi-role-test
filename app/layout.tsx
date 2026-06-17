@@ -10,6 +10,8 @@ export const metadata: Metadata = {
 const navItems = [
   { href: '/', label: '首页' },
   { href: '/my-agents', label: '我的 skill' },
+  { href: '/agents', label: '多 Agent' },
+  { href: '/requirements', label: '需求工作台' },
   { href: '/quality-contracts', label: '质量契约' },
   { href: '/contract-reports', label: '验证报告' },
   { href: '/release-decisions', label: '发版决策' },
